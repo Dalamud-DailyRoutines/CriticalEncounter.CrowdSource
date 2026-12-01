@@ -45,6 +45,7 @@ async function initialize() {
     fetch("/assets/dynamic-event-catalog.json").then(response => response.json())
   ]);
 
+  state.regions = dataCenters.regions;
   state.dataCenters = dataCenters.dataCenters;
   state.languages = dataCenters.languages;
   state.catalog = {
@@ -80,7 +81,7 @@ async function initialize() {
   restorePreferences();
   populateUILanguages();
   applyUILanguage();
-  populateDataCenters();
+  populateRegions();
   setRealtimeHandlers({
     onInstancesChanged(shouldRenderDetails) {
       renderSummary();
@@ -145,13 +146,13 @@ function bindEvents() {
 
   elements.backToTrackerBtn.addEventListener("click", () => navigateTo("/"));
 
-  elements.dataCenterSelect.addEventListener("change", () => {
-    state.selectedDataCenterID = Number(elements.dataCenterSelect.value);
+  elements.regionSelect.addEventListener("change", () => {
+    state.selectedRegionID = Number(elements.regionSelect.value);
     state.selectedZoneServerID = null;
     state.selectedTrackIDs.clear();
     state.instances.clear();
     state.hasSnapshot = false;
-    localStorage.setItem("ce-crowdsource-data-center", String(state.selectedDataCenterID));
+    localStorage.setItem("ce-crowdsource-region", String(state.selectedRegionID));
     updateURL();
     render();
     connect();
@@ -191,7 +192,7 @@ function bindEvents() {
 
   elements.copyInstanceIdBtn.addEventListener("click", () => copyInstanceValue(String(state.selectedZoneServerID), "copyInstanceIdSuccess"));
   elements.copyShareLinkBtn.addEventListener("click", () => {
-    const link = `${location.origin}/dc/${state.selectedDataCenterID}/instance/${state.selectedZoneServerID}`;
+    const link = `${location.origin}/region/${state.selectedRegionID}/instance/${state.selectedZoneServerID}`;
     copyInstanceValue(link, "copyShareLinkSuccess");
   });
 
@@ -211,7 +212,7 @@ function bindEvents() {
   window.addEventListener("popstate", () => {
     restoreSelectionFromURL();
     state.articleID = syncView();
-    populateDataCenters();
+    populateRegions();
     if (state.articleID) {
       renderArticle();
     } else {
@@ -244,7 +245,7 @@ function bindUILanguageSelect(select) {
     syncUILanguageSelects();
     applyUILanguage();
     setConnectionState(elements.connectionStatus.dataset.state, state.connectionLabelKey ?? "statusConnecting");
-    populateDataCenters();
+    populateRegions();
     if (state.articleID)
       renderArticle();
     else
@@ -252,42 +253,32 @@ function bindUILanguageSelect(select) {
   });
 }
 
-function populateDataCenters() {
+function populateRegions() {
   const fragment = document.createDocumentFragment();
-  const regions = new Map();
-  if (!state.dataCenters.some(dataCenter => dataCenter.id === state.selectedDataCenterID))
-    state.selectedDataCenterID = getSelectedLanguage().defaultDataCenterID;
-
-  for (const dataCenter of state.dataCenters) {
-    if (!regions.has(dataCenter.region))
-      regions.set(dataCenter.region, []);
-    regions.get(dataCenter.region).push(dataCenter);
-  }
+  if (!state.regions.some(region => region.id === state.selectedRegionID))
+    state.selectedRegionID = getSelectedLanguage().defaultRegionID;
 
   const orderedRegions = [];
-  for (const region of getUILanguage().regionPriority) {
-    if (regions.has(region))
+  for (const regionID of getUILanguage().regionPriority) {
+    const region = state.regions.find(entry => entry.id === regionID);
+    if (region)
       orderedRegions.push(region);
   }
-  for (const region of regions.keys()) {
+  for (const region of state.regions) {
     if (!orderedRegions.includes(region))
       orderedRegions.push(region);
   }
 
+  const languageCode = getSelectedLanguage().code;
   for (const region of orderedRegions) {
-    const group = document.createElement("optgroup");
-    group.label = region;
-    for (const dataCenter of regions.get(region)) {
-      const option = document.createElement("option");
-      option.value = String(dataCenter.id);
-      option.textContent = dataCenter.name;
-      group.append(option);
-    }
-    fragment.append(group);
+    const option = document.createElement("option");
+    option.value = String(region.id);
+    option.textContent = region.localizedNames[languageCode] ?? region.localizedNames.EN;
+    fragment.append(option);
   }
 
-  elements.dataCenterSelect.replaceChildren(fragment);
-  elements.dataCenterSelect.value = String(state.selectedDataCenterID);
+  elements.regionSelect.replaceChildren(fragment);
+  elements.regionSelect.value = String(state.selectedRegionID);
 }
 
 initialize().catch(error => {

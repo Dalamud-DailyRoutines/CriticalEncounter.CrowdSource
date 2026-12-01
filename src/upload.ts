@@ -24,6 +24,7 @@ export async function handleUpload(request: Request, env: Env): Promise<Response
     } catch (error) {
       console.error(JSON.stringify({
         requestID,
+        regionID: report.regionID,
         dataCenterID: report.dataCenterID,
         zoneServerID: report.zoneServerID,
         error: String(error)
@@ -44,6 +45,7 @@ export async function handleUpload(request: Request, env: Env): Promise<Response
   } catch (error) {
     console.error(JSON.stringify({
       requestID,
+      regionID: report.regionID,
       dataCenterID: report.dataCenterID,
       zoneServerID: report.zoneServerID,
       error: String(error)
@@ -61,7 +63,7 @@ async function forwardReport(
   requestID: string,
   cacheKey: Request
 ): Promise<Response> {
-  const id = env.DATA_CENTER_STATE.idFromName(`dc:${report.dataCenterID}`);
+  const id = env.DATA_CENTER_STATE.idFromName(`region:${report.regionID}`);
   const durableObject = env.DATA_CENTER_STATE.get(id);
   const response = await durableObject.fetch("https://internal/internal/reports", {
     method: "POST",
@@ -108,6 +110,6 @@ function createCacheKey(report: NormalizedReport): Request {
     .sort()
     .join("_");
   return new Request(
-    `https://report-cache.internal/${report.dataCenterID}/${report.zoneServerID}/${report.territoryID}/${events}`
+    `https://report-cache.internal/${report.regionID}/${report.zoneServerID}/${report.territoryID}/${events}`
   );
 }

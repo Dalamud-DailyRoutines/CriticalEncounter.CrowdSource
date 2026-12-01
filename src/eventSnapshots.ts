@@ -117,7 +117,7 @@ export class EventSnapshots {
       throw new Error("Snapshot publication is pending");
     return rows.map(row => {
       const history = JSON.parse(row.content_json) as EventHistory;
-      const path = `/v1/events/${history.dataCenterID}/${row.instance_id}/${row.territory_id}.json.js`;
+      const path = `/v1/events/${history.regionID}/${row.instance_id}/${row.territory_id}.json.js`;
       const snapshotURL = new URL(path, this.env.SNAPSHOT_PUBLIC_URL);
       snapshotURL.searchParams.set("revision", row.revision);
       return {
@@ -189,7 +189,7 @@ export class EventSnapshots {
       };
       try {
         await this.env.EVENT_SNAPSHOTS.put(
-          `v1/events/${snapshot.dataCenterID}/${row.instance_id}/${row.territory_id}.json.js`,
+          `v1/events/${snapshot.regionID}/${row.instance_id}/${row.territory_id}.json.js`,
           JSON.stringify(snapshot),
           { httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "public, max-age=0, s-maxage=30, must-revalidate" } }
         );

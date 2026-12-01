@@ -10,10 +10,16 @@ interface WorldEntry {
 interface DataCenterEntry {
   id: number;
   name: string;
-  region: string;
+  regionID: number;
   serverGroup: string;
   languageCodes: string[];
   worlds: WorldEntry[];
+}
+
+interface RegionEntry {
+  id: number;
+  serverGroup: string;
+  localizedNames: Record<string, string>;
 }
 
 interface CEEntry {
@@ -64,6 +70,7 @@ interface GameplayEntry {
 }
 
 export const DATA_CENTERS = dataCenterData.dataCenters as DataCenterEntry[];
+export const REGIONS = dataCenterData.regions as RegionEntry[];
 export const EVENT_AREAS = (dynamicEventCatalog.areas as RawEventArea[]).map(area => ({
   ...area,
   events: [
@@ -88,14 +95,21 @@ export const EVENT_AREAS = (dynamicEventCatalog.areas as RawEventArea[]).map(are
 export const GAMEPLAYS = dynamicEventCatalog.gameplays as GameplayEntry[];
 
 const WORLD_TO_DATA_CENTER = new Map<number, number>();
+const REGION_BY_ID = new Map<number, RegionEntry>();
+const DATA_CENTER_TO_REGION = new Map<number, number>();
 const TERRITORY_TO_AREA = new Map<number, EventArea>();
 const TERRITORY_TO_EVENT_KEYS = new Map<number, Set<string>>();
 const GAMEPLAY_TRACK_RESET_WINDOW = new Map<string, number>();
 const COEXIST_EVENT_KEYS = new Set<string>();
 
+for (const region of REGIONS)
+  REGION_BY_ID.set(region.id, region);
+
 for (const dataCenter of DATA_CENTERS) {
   for (const world of dataCenter.worlds)
     WORLD_TO_DATA_CENTER.set(world.id, dataCenter.id);
+
+  DATA_CENTER_TO_REGION.set(dataCenter.id, dataCenter.regionID);
 }
 
 for (const area of EVENT_AREAS) {
@@ -132,6 +146,18 @@ export function hasDataCenter(dataCenterID: number): boolean {
 
 export function getServerGroupForDataCenter(dataCenterID: number): string | undefined {
   return DATA_CENTERS.find(dataCenter => dataCenter.id === dataCenterID)?.serverGroup;
+}
+
+export function hasRegion(regionID: number): boolean {
+  return REGION_BY_ID.has(regionID);
+}
+
+export function getRegionForDataCenter(dataCenterID: number): number | undefined {
+  return DATA_CENTER_TO_REGION.get(dataCenterID);
+}
+
+export function getServerGroupForRegion(regionID: number): string | undefined {
+  return REGION_BY_ID.get(regionID)?.serverGroup;
 }
 
 export function getAreaForTerritory(territoryID: number): EventArea | undefined {

@@ -1,4 +1,4 @@
-import { getAreaForTerritory, getDataCenterForWorld, getServerGroupForDataCenter, hasEvent } from "./catalog";
+import { getAreaForTerritory, getDataCenterForWorld, getRegionForDataCenter, getServerGroupForRegion, hasEvent } from "./catalog";
 import type { Env, EventType, NormalizedReport, ObservedState, ReportRequest } from "./models";
 
 export const MAX_REPORT_BYTES = 4096;
@@ -108,9 +108,12 @@ export async function validateReport(request: Request, env: Env, receivedAt: num
   if (expectedDataCenter === undefined || expectedDataCenter !== report.dataCenterID)
     return invalid("world_data_center_mismatch");
 
+  const regionID = getRegionForDataCenter(report.dataCenterID);
+  if (!regionID) return invalid("unsupported_data_center");
+
   const area = getAreaForTerritory(report.territoryID);
   if (!area) return invalid("unsupported_territory");
-  const serverGroup = getServerGroupForDataCenter(report.dataCenterID);
+  const serverGroup = getServerGroupForRegion(regionID);
   if (!serverGroup || !area.serverGroups.includes(serverGroup))
     return invalid("unsupported_territory_for_server");
   if (report.observedAt < receivedAt - 1800 || report.observedAt > receivedAt + 120)
@@ -159,6 +162,7 @@ export async function validateReport(request: Request, env: Env, receivedAt: num
       reporterEpochID: report.reporterEpochID,
       pluginVersion: report.pluginVersion,
       events: events as ReportRequest["events"],
+      regionID,
       receivedAt
     }
   };

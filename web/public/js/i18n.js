@@ -1,12 +1,12 @@
 import { state, elements, getServerNowSeconds } from "./state.js";
 
 export const uiLanguages = [
-  { code: "zh", label: "简体中文", locale: "zh-CN", contentLanguageCode: "CHS", regionPriority: ["China"] },
-  { code: "ja", label: "日本語", locale: "ja-JP", contentLanguageCode: "JA", regionPriority: ["Japan"] },
-  { code: "en", label: "English", locale: "en-US", contentLanguageCode: "EN", regionPriority: ["North America", "Europe"] },
-  { code: "de", label: "Deutsch", locale: "de-DE", contentLanguageCode: "DE", regionPriority: ["Europe", "North America"] },
-  { code: "fr", label: "Français", locale: "fr-FR", contentLanguageCode: "FR", regionPriority: ["Europe", "North America"] },
-  { code: "ko", label: "한국어", locale: "ko-KR", contentLanguageCode: "KO", regionPriority: ["Korea"] }
+  { code: "zh", label: "简体中文", locale: "zh-CN", contentLanguageCode: "CHS", regionPriority: [5] },
+  { code: "ja", label: "日本語", locale: "ja-JP", contentLanguageCode: "JA", regionPriority: [1] },
+  { code: "en", label: "English", locale: "en-US", contentLanguageCode: "EN", regionPriority: [2, 3] },
+  { code: "de", label: "Deutsch", locale: "de-DE", contentLanguageCode: "DE", regionPriority: [3, 2] },
+  { code: "fr", label: "Français", locale: "fr-FR", contentLanguageCode: "FR", regionPriority: [3, 2] },
+  { code: "ko", label: "한국어", locale: "ko-KR", contentLanguageCode: "KO", regionPriority: [6] }
 ];
 
 export function t(key, params = {}) {

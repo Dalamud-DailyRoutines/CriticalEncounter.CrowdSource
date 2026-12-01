@@ -19,7 +19,7 @@ export function connect() {
 
   setConnectionState("connecting", "statusConnecting");
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${protocol}//${location.host}/v1/realtime/${state.selectedDataCenterID}`);
+  const socket = new WebSocket(`${protocol}//${location.host}/v1/realtime/${state.selectedRegionID}`);
   state.socket = socket;
 
   socket.addEventListener("open", () => {

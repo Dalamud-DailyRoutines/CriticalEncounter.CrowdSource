@@ -2,7 +2,7 @@ import {
   state,
   elements,
   getServerNowSeconds,
-  getSelectedDataCenter,
+  getSelectedRegion,
   getAreaStorageKey,
   getAreasForServerGroup,
   updateURL,
@@ -45,7 +45,7 @@ export function renderSortControl() {
 }
 
 export function renderInstances() {
-  const visibleAreas = getAreasForServerGroup(getSelectedDataCenter()?.serverGroup);
+  const visibleAreas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
   const gameplayEventKeys = new Map(state.catalog.gameplays.map(gameplay => [gameplay.code, new Set()]));
   for (const area of visibleAreas) {
     const eventKeys = gameplayEventKeys.get(area.gameplay);
@@ -133,7 +133,7 @@ export function selectInstance(instance, gameplayCode = null) {
   state.selectedZoneServerID = instance.zoneServerID;
   state.selectedTrackIDs.clear();
 
-  const areas = getAreasForServerGroup(getSelectedDataCenter()?.serverGroup);
+  const areas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
   if (gameplayCode !== null) {
     const area = findLatestArea(instance, areas, gameplayCode);
     if (area)
@@ -228,13 +228,13 @@ export function renderDetails() {
   elements.detailHeading.textContent = t("instanceId", { id: instance.zoneServerID });
   elements.instanceMeta.textContent = t("instanceMeta", { epoch: instance.instanceEpoch, revision: instance.revision });
 
-  const areas = getAreasForServerGroup(getSelectedDataCenter()?.serverGroup);
+  const areas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
   if (areas.length === 0) {
     elements.areaList.replaceChildren();
     return;
   }
 
-  const storedAreaCode = localStorage.getItem(getAreaStorageKey(getSelectedDataCenter().serverGroup));
+  const storedAreaCode = localStorage.getItem(getAreaStorageKey(getSelectedRegion().serverGroup));
   if (!areas.some(area => area.code === state.selectedAreaCode))
     state.selectedAreaCode = areas.some(area => area.code === storedAreaCode)
       ? storedAreaCode
@@ -352,7 +352,7 @@ function createAreaSwitcher(areas, instance, languageCode) {
         return;
       state.selectedAreaCode = target.code;
       state.eventSearch = "";
-      localStorage.setItem(getAreaStorageKey(getSelectedDataCenter().serverGroup), target.code);
+      localStorage.setItem(getAreaStorageKey(getSelectedRegion().serverGroup), target.code);
       renderDetails();
     });
     gameplayTabs.append(gameplayTab);
@@ -371,7 +371,7 @@ function createAreaSwitcher(areas, instance, languageCode) {
       tab.addEventListener("click", () => {
         state.selectedAreaCode = area.code;
         state.eventSearch = "";
-        localStorage.setItem(getAreaStorageKey(getSelectedDataCenter().serverGroup), area.code);
+        localStorage.setItem(getAreaStorageKey(getSelectedRegion().serverGroup), area.code);
         renderDetails();
         elements.areaList.querySelector(`.area-tab[aria-pressed="true"]`)?.focus();
       });

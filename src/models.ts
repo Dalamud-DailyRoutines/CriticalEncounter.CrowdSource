@@ -21,6 +21,7 @@ export interface ReportRequest {
 }
 
 export interface NormalizedReport extends ReportRequest {
+  regionID: number;
   receivedAt: number;
 }
 
@@ -100,7 +101,7 @@ export interface SnapshotInstanceTrack {
 export interface SnapshotResponse {
   type: "snapshot";
   serverTime: number;
-  dataCenterID: number;
+  regionID: number;
   revision: number;
   instances: SnapshotInstance[];
 }
@@ -108,7 +109,7 @@ export interface SnapshotResponse {
 export interface InstanceUpdatedMessage {
   type: "instance.updated";
   serverTime: number;
-  dataCenterID: number;
+  regionID: number;
   revision: number;
   instance: SnapshotInstance;
 }
@@ -116,7 +117,7 @@ export interface InstanceUpdatedMessage {
 export interface InstanceExpiredMessage {
   type: "instance.expired";
   serverTime: number;
-  dataCenterID: number;
+  regionID: number;
   revision: number;
   zoneServerID: number;
 }
@@ -131,7 +132,7 @@ export interface EventOccurrence {
 
 export interface EventHistory {
   schemaVersion: 1;
-  dataCenterID: number;
+  regionID: number;
   instanceID: number;
   territoryID: number;
   instanceEpoch: number;
@@ -149,7 +150,13 @@ export interface SubscriptionTarget {
 }
 
 export interface SubscriptionRequest {
-  dataCenterID: number;
+  regionID?: number;
+  dataCenterID?: number;
+  instances: SubscriptionTarget[];
+}
+
+export interface NormalizedSubscriptionRequest {
+  regionID: number;
   instances: SubscriptionTarget[];
 }
 

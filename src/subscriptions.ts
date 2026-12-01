@@ -1,5 +1,5 @@
-import { getAreaForTerritory, getServerGroupForDataCenter, hasDataCenter } from "./catalog";
-import type { Env, SubscriptionRequest } from "./models";
+import { getAreaForTerritory, getRegionForDataCenter, getServerGroupForRegion, hasDataCenter, hasRegion } from "./catalog";
+import type { Env, NormalizedSubscriptionRequest, SubscriptionRequest } from "./models";
 import { jsonError, readBody } from "./validation";
 
 export async function handleSubscriptions(request: Request, env: Env): Promise<Response> {
@@ -53,12 +53,13 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
   }
   if (!payload || typeof payload !== "object") return jsonError("invalid_payload", 400);
   const body = payload as Partial<SubscriptionRequest>;
-  if (!Number.isSafeInteger(body.dataCenterID) || !hasDataCenter(body.dataCenterID!))
-    return jsonError("unsupported_data_center", 400);
+  const regionID = resolveRequestRegionID(body);
+  if (!regionID)
+    return jsonError("unsupported_region", 400);
   if (!Array.isArray(body.instances) || body.instances.length < 1 || body.instances.length > 32)
     return jsonError("invalid_instance_count", 400);
 
-  const serverGroup = getServerGroupForDataCenter(body.dataCenterID!);
+  const serverGroup = getServerGroupForRegion(regionID);
   const seen = new Set<string>();
   for (const target of body.instances) {
     if (!target || !Number.isSafeInteger(target.instanceID) || target.instanceID < 1 ||
@@ -72,9 +73,18 @@ async function subscribe(request: Request, env: Env): Promise<Response> {
     seen.add(key);
   }
 
-  const id = env.DATA_CENTER_STATE.idFromName(`dc:${body.dataCenterID}`);
+  const normalized: NormalizedSubscriptionRequest = { regionID, instances: body.instances };
+  const id = env.DATA_CENTER_STATE.idFromName(`region:${regionID}`);
   return env.DATA_CENTER_STATE.get(id).fetch("https://internal/internal/subscriptions", {
     method: "POST",
-    body: JSON.stringify(body)
+    body: JSON.stringify(normalized)
   });
+}
+
+function resolveRequestRegionID(body: Partial<SubscriptionRequest>): number | undefined {
+  if (Number.isSafeInteger(body.regionID) && hasRegion(body.regionID!))
+    return body.regionID!;
+  if (Number.isSafeInteger(body.dataCenterID) && hasDataCenter(body.dataCenterID!))
+    return getRegionForDataCenter(body.dataCenterID!);
+  return undefined;
 }

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { DATA_CENTERS, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
+import { REGIONS, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
 import { countTrackCEMatches, hasTrackConflict, haveTrackCEMatch, haveTrackConflict } from "../instanceTrackRules";
 import { EventSnapshots } from "../eventSnapshots";
 import { jsonError } from "../validation";
@@ -13,13 +13,13 @@ import type {
   InstanceExpiredMessage,
   InstanceUpdatedMessage,
   NormalizedReport,
+  NormalizedSubscriptionRequest,
   ReportResponse,
   ReportResult,
   ReportEvent,
   SnapshotInstance,
   SnapshotInstanceTrack,
-  SnapshotResponse,
-  SubscriptionRequest
+  SnapshotResponse
 } from "../models";
 
 interface InstanceRow extends Record<string, SqlStorageValue> {
@@ -67,7 +67,7 @@ const INSTANCE_RETENTION_SECONDS = 86_400;
 export class DataCenterState extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly eventSnapshots: EventSnapshots;
-  private dataCenterID = 0;
+  private regionID = 0;
   private revision = 0;
   private metrics: Metrics = { accepted: 0, duplicate: 0, invalid: 0, stale: 0 };
 
@@ -206,7 +206,7 @@ export class DataCenterState extends DurableObject<Env> {
     this.eventSnapshots.prune(now);
     for (const history of this.eventSnapshots.activeHistories) {
       const state = this.loadInstance(history.instanceID);
-      this.eventSnapshots.stage(this.createEventHistory(history.dataCenterID, history.instanceID, history.territoryID, state), now);
+      this.eventSnapshots.stage(this.createEventHistory(history.regionID, history.instanceID, history.territoryID, state), now);
     }
     await this.eventSnapshots.flush();
     await this.ctx.storage.setAlarm(this.getNextAlarm());
@@ -218,10 +218,10 @@ export class DataCenterState extends DurableObject<Env> {
     try {
       const payload = JSON.parse(text) as { type?: string };
       if (payload.type === "resync") {
-        const attachment = webSocket.deserializeAttachment() as { dataCenterID: number; lastResyncAt: number };
+        const attachment = webSocket.deserializeAttachment() as { regionID: number; lastResyncAt: number };
         const now = Date.now();
         if (now - attachment.lastResyncAt < 30_000) return;
-        this.dataCenterID = attachment.dataCenterID;
+        this.regionID = attachment.regionID;
         webSocket.serializeAttachment({ ...attachment, lastResyncAt: now });
         webSocket.send(JSON.stringify(this.createSnapshot()));
       }
@@ -239,7 +239,7 @@ export class DataCenterState extends DurableObject<Env> {
   private async processReport(request: Request): Promise<Response> {
     const report = await request.json<NormalizedReport>();
     const requestID = request.headers.get("x-request-id") ?? crypto.randomUUID();
-    this.dataCenterID = report.dataCenterID;
+    this.regionID = report.regionID;
     const activityWindow = Math.floor(report.receivedAt / 3600) * 3600;
     let rowsWritten = this.updateActivityWindow(activityWindow, report.reporterEpochID, report.zoneServerID);
 
@@ -285,7 +285,7 @@ export class DataCenterState extends DurableObject<Env> {
     rowsWritten += this.saveInstance(state);
     const requestWindow = this.updateRequestWindow(activityWindow, rowsWritten);
     if (this.eventSnapshots.isActive(report.zoneServerID, report.territoryID, report.receivedAt)) {
-      this.eventSnapshots.stage(this.createEventHistory(report.dataCenterID, report.zoneServerID, report.territoryID, state), report.receivedAt);
+      this.eventSnapshots.stage(this.createEventHistory(report.regionID, report.zoneServerID, report.territoryID, state), report.receivedAt);
       this.ctx.waitUntil(this.eventSnapshots.flush());
     }
 
@@ -297,7 +297,7 @@ export class DataCenterState extends DurableObject<Env> {
     const message: InstanceUpdatedMessage = {
       type: "instance.updated",
       serverTime: report.receivedAt,
-      dataCenterID: this.dataCenterID,
+      regionID: this.regionID,
       revision: state.revision,
       instance: this.toSnapshotInstance(state, report.receivedAt)
     };
@@ -305,6 +305,7 @@ export class DataCenterState extends DurableObject<Env> {
 
     console.log(JSON.stringify({
       requestID,
+      regionID: report.regionID,
       dataCenterID: report.dataCenterID,
       zoneServerID: report.zoneServerID,
       results: results.map(result => result.status)
@@ -343,7 +344,7 @@ export class DataCenterState extends DurableObject<Env> {
   }
 
   private async subscribe(request: Request): Promise<Response> {
-    const body = await request.json<SubscriptionRequest>();
+    const body = await request.json<NormalizedSubscriptionRequest>();
     const now = Math.floor(Date.now() / 1000);
     const states = new Map<number, DurableInstanceState>();
     const histories: EventHistory[] = [];
@@ -352,7 +353,7 @@ export class DataCenterState extends DurableObject<Env> {
       if (!state || state.lastReceivedAt < now - INSTANCE_RETENTION_SECONDS)
         return jsonError("instance_not_found", 404);
       states.set(target.instanceID, state);
-      histories.push(this.createEventHistory(body.dataCenterID, target.instanceID, target.territoryID, state));
+      histories.push(this.createEventHistory(body.regionID, target.instanceID, target.territoryID, state));
     }
     const subscriptions = await this.eventSnapshots.renew(histories, now);
     if (!subscriptions) {
@@ -360,11 +361,11 @@ export class DataCenterState extends DurableObject<Env> {
       response.headers.set("retry-after", "900");
       return response;
     }
-    return Response.json({ dataCenterID: body.dataCenterID, serverTime: now, subscriptions });
+    return Response.json({ regionID: body.regionID, serverTime: now, subscriptions });
   }
 
   private createEventHistory(
-    dataCenterID: number,
+    regionID: number,
     instanceID: number,
     territoryID: number,
     state: DurableInstanceState | undefined
@@ -374,7 +375,7 @@ export class DataCenterState extends DurableObject<Env> {
     const tracks = collection ? this.toSnapshotTracks(collection) : [];
     return {
       schemaVersion: 1,
-      dataCenterID,
+      regionID,
       instanceID,
       territoryID,
       instanceEpoch: state?.instanceEpoch ?? 0,
@@ -656,15 +657,15 @@ export class DataCenterState extends DurableObject<Env> {
   }
 
   private acceptRealtime(request: Request, url: URL): Response {
-    const dataCenterID = Number(url.pathname.split("/").at(-1));
-    if (Number.isSafeInteger(dataCenterID))
-      this.dataCenterID = dataCenterID;
+    const regionID = Number(url.pathname.split("/").at(-1));
+    if (Number.isSafeInteger(regionID))
+      this.regionID = regionID;
 
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ dataCenterID: this.dataCenterID, lastResyncAt: Date.now() });
+    server.serializeAttachment({ regionID: this.regionID, lastResyncAt: Date.now() });
     server.send(JSON.stringify(this.createSnapshot()));
 
     return new Response(null, { status: 101, webSocket: client });
@@ -733,7 +734,7 @@ export class DataCenterState extends DurableObject<Env> {
     return {
       type: "snapshot",
       serverTime: now,
-      dataCenterID: this.dataCenterID,
+      regionID: this.regionID,
       revision: this.revision,
       instances
     };
@@ -1014,8 +1015,8 @@ export class DataCenterState extends DurableObject<Env> {
 
 function getTargetReporterCount(reportRequestsPerHour: number, sqlRowsWrittenPerHour: number): number {
   const utilization = Math.max(
-    reportRequestsPerHour / REPORT_REQUEST_BUDGET_PER_DATA_CENTER_HOUR,
-    sqlRowsWrittenPerHour / SQL_WRITE_BUDGET_PER_DATA_CENTER_HOUR
+    reportRequestsPerHour / REPORT_REQUEST_BUDGET_PER_REGION_HOUR,
+    sqlRowsWrittenPerHour / SQL_WRITE_BUDGET_PER_REGION_HOUR
   );
   if (utilization >= 1)
     return 1;
@@ -1025,6 +1026,6 @@ function getTargetReporterCount(reportRequestsPerHour: number, sqlRowsWrittenPer
 }
 
 const DAILY_REPORT_REQUEST_BUDGET = 70_000;
-const REPORT_REQUEST_BUDGET_PER_DATA_CENTER_HOUR = DAILY_REPORT_REQUEST_BUDGET / DATA_CENTERS.length / 24;
+const REPORT_REQUEST_BUDGET_PER_REGION_HOUR = DAILY_REPORT_REQUEST_BUDGET / REGIONS.length / 24;
 const DAILY_REPORT_SQL_WRITE_BUDGET = 70_000;
-const SQL_WRITE_BUDGET_PER_DATA_CENTER_HOUR = DAILY_REPORT_SQL_WRITE_BUDGET / DATA_CENTERS.length / 24;
+const SQL_WRITE_BUDGET_PER_REGION_HOUR = DAILY_REPORT_SQL_WRITE_BUDGET / REGIONS.length / 24;

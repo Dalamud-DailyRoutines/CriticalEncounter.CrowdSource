@@ -1,12 +1,13 @@
 export const TRACK_ACTIVE_WINDOW_SECONDS = 20 * 60;
 
 export const state = {
+  regions: [],
   dataCenters: [],
   languages: [],
   catalog: null,
   instances: new Map(),
   uiLanguageCode: "zh",
-  selectedDataCenterID: 101,
+  selectedRegionID: null,
   selectedZoneServerID: null,
   selectedTrackIDs: new Map(),
   socket: null,
@@ -43,7 +44,7 @@ export const elements = {
   copyInstanceIdBtn: document.querySelector("#copyInstanceIdBtn"),
   copyShareLinkBtn: document.querySelector("#copyShareLinkBtn"),
   copyToast: document.querySelector("#copyToast"),
-  dataCenterSelect: document.querySelector("#dataCenterSelect"),
+  regionSelect: document.querySelector("#regionSelect"),
   detailHeading: document.querySelector("#detailHeading"),
   emptyState: document.querySelector("#emptyState"),
   emptyStateText: document.querySelector("#emptyStateText"),
@@ -70,8 +71,12 @@ export function getServerNowSeconds() {
   return Math.floor((Date.now() + state.serverOffsetMS) / 1000);
 }
 
-export function getSelectedDataCenter() {
-  return state.dataCenters.find(dataCenter => dataCenter.id === state.selectedDataCenterID);
+export function getSelectedRegion() {
+  return state.regions.find(region => region.id === state.selectedRegionID);
+}
+
+export function getRegionIDForDataCenter(dataCenterID) {
+  return state.dataCenters.find(entry => entry.id === dataCenterID)?.regionID;
 }
 
 export function getAreaStorageKey(serverGroup) {
@@ -92,9 +97,15 @@ export function toggleTheme() {
 }
 
 export function restorePreferences() {
-  const storedDataCenterID = Number(localStorage.getItem("ce-crowdsource-data-center"));
-  if (!state.selectionFromURL && state.dataCenters.some(dataCenter => dataCenter.id === storedDataCenterID))
-    state.selectedDataCenterID = storedDataCenterID;
+  if (!state.selectionFromURL) {
+    const storedRegionID = Number(localStorage.getItem("ce-crowdsource-region"));
+    const legacyRegionID = getRegionIDForDataCenter(Number(localStorage.getItem("ce-crowdsource-data-center")));
+    const candidate = state.regions.some(region => region.id === storedRegionID)
+      ? storedRegionID
+      : legacyRegionID;
+    if (candidate)
+      state.selectedRegionID = candidate;
+  }
 
   const storedSort = localStorage.getItem("ce-crowdsource-instance-sort");
   if (storedSort === "recent" || storedSort === "server")
@@ -106,20 +117,29 @@ export function restorePreferences() {
 }
 
 export function restoreSelectionFromURL() {
-  const match = location.pathname.match(/^\/dc\/(\d+)(?:\/instance\/(\d+))?\/?$/);
-  state.selectionFromURL = match !== null;
-  if (!match) return;
+  const regionMatch = location.pathname.match(/^\/region\/(\d+)(?:\/instance\/(\d+))?\/?$/);
+  const legacyMatch = location.pathname.match(/^\/dc\/(\d+)(?:\/instance\/(\d+))?\/?$/);
+  state.selectionFromURL = regionMatch !== null || legacyMatch !== null;
+  if (regionMatch) {
+    const regionID = Number(regionMatch[1]);
+    if (state.regions.some(region => region.id === regionID))
+      state.selectedRegionID = regionID;
+    state.selectedZoneServerID = regionMatch[2] ? Number(regionMatch[2]) : null;
+    return;
+  }
 
-  const dataCenterID = Number(match[1]);
-  if (state.dataCenters.some(dataCenter => dataCenter.id === dataCenterID))
-    state.selectedDataCenterID = dataCenterID;
-  state.selectedZoneServerID = match[2] ? Number(match[2]) : null;
+  if (!legacyMatch) return;
+
+  const regionID = getRegionIDForDataCenter(Number(legacyMatch[1]));
+  if (regionID)
+    state.selectedRegionID = regionID;
+  state.selectedZoneServerID = legacyMatch[2] ? Number(legacyMatch[2]) : null;
 }
 
 export function updateURL() {
   const path = state.selectedZoneServerID === null
-    ? `/dc/${state.selectedDataCenterID}`
-    : `/dc/${state.selectedDataCenterID}/instance/${state.selectedZoneServerID}`;
+    ? `/region/${state.selectedRegionID}`
+    : `/region/${state.selectedRegionID}/instance/${state.selectedZoneServerID}`;
   history.pushState(null, "", path);
 }
 
