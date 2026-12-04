@@ -7,18 +7,18 @@
   "languages": [
     { "code": "CHS", "xivapiCode": "chs", "locale": "zh-CN", "name": "简体中文", "serverGroup": "China", "defaultDataCenterID": 101, "defaultRegionID": 5 },
     { "code": "JA", "xivapiCode": "ja", "locale": "ja-JP", "name": "日本語", "serverGroup": "Global", "defaultDataCenterID": 1, "defaultRegionID": 1 },
+    { "code": "KO", "xivapiCode": "ko", "locale": "ko-KR", "name": "한국어", "serverGroup": "Korea", "defaultDataCenterID": 201, "defaultRegionID": 6 },
     { "code": "EN", "xivapiCode": "en", "locale": "en-US", "name": "English", "serverGroup": "Global", "defaultDataCenterID": 4, "defaultRegionID": 2 },
     { "code": "DE", "xivapiCode": "de", "locale": "de-DE", "name": "Deutsch", "serverGroup": "Global", "defaultDataCenterID": 6, "defaultRegionID": 3 },
-    { "code": "FR", "xivapiCode": "fr", "locale": "fr-FR", "name": "Français", "serverGroup": "Global", "defaultDataCenterID": 6, "defaultRegionID": 3 },
-    { "code": "KO", "xivapiCode": "ko", "locale": "ko-KR", "name": "한국어", "serverGroup": "Korea", "defaultDataCenterID": 201, "defaultRegionID": 6 }
+    { "code": "FR", "xivapiCode": "fr", "locale": "fr-FR", "name": "Français", "serverGroup": "Global", "defaultDataCenterID": 6, "defaultRegionID": 3 }
   ],
   "regions": [
     { "id": 5, "serverGroup": "China", "localizedNames": { "CHS": "中国", "JA": "中国", "EN": "China", "DE": "China", "FR": "Chine", "KO": "중국" } },
     { "id": 1, "serverGroup": "Global", "localizedNames": { "CHS": "日本", "JA": "日本", "EN": "Japan", "DE": "Japan", "FR": "Japon", "KO": "일본" } },
+    { "id": 6, "serverGroup": "Korea", "localizedNames": { "CHS": "韩国", "JA": "韓国", "EN": "Korea", "DE": "Korea", "FR": "Corée", "KO": "한국" } },
     { "id": 2, "serverGroup": "Global", "localizedNames": { "CHS": "北美", "JA": "北米", "EN": "North America", "DE": "Nordamerika", "FR": "Amérique du Nord", "KO": "북미" } },
     { "id": 3, "serverGroup": "Global", "localizedNames": { "CHS": "欧洲", "JA": "欧州", "EN": "Europe", "DE": "Europa", "FR": "Europe", "KO": "유럽" } },
-    { "id": 4, "serverGroup": "Global", "localizedNames": { "CHS": "大洋洲", "JA": "オセアニア", "EN": "Oceania", "DE": "Ozeanien", "FR": "Océanie", "KO": "오세아니아" } },
-    { "id": 6, "serverGroup": "Korea", "localizedNames": { "CHS": "韩国", "JA": "韓国", "EN": "Korea", "DE": "Korea", "FR": "Corée", "KO": "한국" } }
+    { "id": 4, "serverGroup": "Global", "localizedNames": { "CHS": "大洋洲", "JA": "オセアニア", "EN": "Oceania", "DE": "Ozeanien", "FR": "Océanie", "KO": "오세아니아" } }
   ],
   "dataCenters": [
     {
