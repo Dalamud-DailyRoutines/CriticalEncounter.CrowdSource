@@ -26,13 +26,14 @@
 
 ## 外部调用
 
-第三方应用可订阅区域并读取事件快照，接口说明与调用示例见[外部调用指引](web/public/assets/articles/0002_chs.md)（站内 `/articles/0002`），提供六种语言。订阅有效期 30 分钟，按响应中的 `renewAfter` 续订；每次请求支持同一大区的 1–32 个实例与区域组合，每个大区最多同时启用 64 个区域；订阅接口按来源 IP 在 Cloudflare 边缘限流为每分钟 10 次。
+第三方应用可直接读取各 Region 的实例清单快照，或订阅区域并读取事件快照，接口说明与调用示例见[外部调用指引](web/public/assets/articles/0002_chs.md)（站内 `/articles/0002`），提供六种语言。实例清单按 Region 托管在 R2 公开地址，包含24小时内的有效实例及区域信息；订阅有效期30分钟，按响应中的 `renewAfter` 续订；每次请求支持同一大区的 1–32 个实例与区域组合，每个大区最多同时启用64个区域；订阅接口按来源 IP 在 Cloudflare 边缘限流为每分钟10次。
 
 ## 接口
 
 - `POST /v1/reports`：接收插件上传的野外事件观察数据，单条事件通过 `eventType` 与 `eventID` 标识。
 - `GET /v1/realtime/{dataCenterID}`：按大区建立 WebSocket 实时连接。
 - `POST /v1/subscriptions`：按大区批量订阅或续订区域事件记录，返回快照地址与有效期。
+- `GET https://ce-data.atmoomen.top/v1/instances/{regionID}.json.js`：直接读取指定 Region 过去24小时内的实例清单与区域活跃状态。
 - `GET /assets/sampling.json`：返回插件上传开关与大区采样率。
 - `GET /health`：返回 Worker 运行状态与服务器时间。
 

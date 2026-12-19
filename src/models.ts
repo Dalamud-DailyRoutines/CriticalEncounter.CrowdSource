@@ -144,6 +144,30 @@ export interface EventHistorySnapshot extends EventHistory {
   updatedAt: number;
 }
 
+export interface InstanceDirectoryArea {
+  territoryID: number;
+  areaCode: string;
+  gameplay: string;
+  lastActiveAt: number;
+  activeUntil: number;
+}
+
+export interface InstanceDirectoryEntry {
+  instanceID: number;
+  instanceEpoch: number;
+  lastActiveAt: number;
+  activeUntil: number;
+  expiresAt: number;
+  areas: InstanceDirectoryArea[];
+}
+
+export interface InstanceDirectorySnapshot {
+  schemaVersion: 1;
+  regionID: number;
+  updatedAt: number;
+  instances: InstanceDirectoryEntry[];
+}
+
 export interface SubscriptionTarget {
   instanceID: number;
   territoryID: number;

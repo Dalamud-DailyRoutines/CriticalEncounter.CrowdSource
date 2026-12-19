@@ -98,6 +98,7 @@ const WORLD_TO_DATA_CENTER = new Map<number, number>();
 const REGION_BY_ID = new Map<number, RegionEntry>();
 const DATA_CENTER_TO_REGION = new Map<number, number>();
 const TERRITORY_TO_AREA = new Map<number, EventArea>();
+const AREA_BY_CODE = new Map<string, EventArea>();
 const TERRITORY_TO_EVENT_KEYS = new Map<number, Set<string>>();
 const GAMEPLAY_TRACK_RESET_WINDOW = new Map<string, number>();
 const COEXIST_EVENT_KEYS = new Set<string>();
@@ -114,6 +115,7 @@ for (const dataCenter of DATA_CENTERS) {
 
 for (const area of EVENT_AREAS) {
   TERRITORY_TO_AREA.set(area.territoryID, area);
+  AREA_BY_CODE.set(area.code, area);
   TERRITORY_TO_EVENT_KEYS.set(
     area.territoryID,
     new Set(area.events.map(event => `${event.eventType}:${event.eventID}`))
@@ -162,6 +164,10 @@ export function getServerGroupForRegion(regionID: number): string | undefined {
 
 export function getAreaForTerritory(territoryID: number): EventArea | undefined {
   return TERRITORY_TO_AREA.get(territoryID);
+}
+
+export function getAreaByCode(areaCode: string): EventArea | undefined {
+  return AREA_BY_CODE.get(areaCode);
 }
 
 export function getTrackResetWindowSeconds(gameplayCode: string): number {

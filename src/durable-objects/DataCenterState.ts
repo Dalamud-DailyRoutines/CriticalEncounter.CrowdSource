@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
-import { REGIONS, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
+import { REGIONS, getAreaByCode, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
 import { countTrackCEMatches, hasTrackConflict, haveTrackCEMatch, haveTrackConflict } from "../instanceTrackRules";
 import { EventSnapshots } from "../eventSnapshots";
+import { InstanceDirectory } from "../instanceDirectory";
 import { jsonError } from "../validation";
 import type {
   DurableEventState,
@@ -10,6 +11,8 @@ import type {
   DurableInstanceTrackState,
   Env,
   EventHistory,
+  InstanceDirectoryArea,
+  InstanceDirectoryEntry,
   InstanceExpiredMessage,
   InstanceUpdatedMessage,
   NormalizedReport,
@@ -67,6 +70,7 @@ const INSTANCE_RETENTION_SECONDS = 86_400;
 export class DataCenterState extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly eventSnapshots: EventSnapshots;
+  private readonly instanceDirectory: InstanceDirectory;
   private regionID = 0;
   private revision = 0;
   private metrics: Metrics = { accepted: 0, duplicate: 0, invalid: 0, stale: 0 };
@@ -147,6 +151,8 @@ export class DataCenterState extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE request_window ADD COLUMN rows_written INTEGER NOT NULL DEFAULT 0");
 
     this.eventSnapshots = new EventSnapshots(ctx, env);
+    this.instanceDirectory = new InstanceDirectory(ctx, env);
+    this.regionID = this.instanceDirectory.regionID;
     ctx.waitUntil(this.eventSnapshots.flush());
 
     const revisionRows = Array.from(this.sql.exec<RevisionRow>("SELECT COALESCE(MAX(revision), 0) AS revision FROM instance_state"));
@@ -209,6 +215,10 @@ export class DataCenterState extends DurableObject<Env> {
       this.eventSnapshots.stage(this.createEventHistory(history.regionID, history.instanceID, history.territoryID, state), now);
     }
     await this.eventSnapshots.flush();
+    if (this.regionID > 0) {
+      this.instanceDirectory.stage(this.regionID, this.createInstanceDirectoryEntries(now), now);
+      await this.instanceDirectory.flush();
+    }
     await this.ctx.storage.setAlarm(this.getNextAlarm());
   }
 
@@ -288,6 +298,8 @@ export class DataCenterState extends DurableObject<Env> {
       this.eventSnapshots.stage(this.createEventHistory(report.regionID, report.zoneServerID, report.territoryID, state), report.receivedAt);
       this.ctx.waitUntil(this.eventSnapshots.flush());
     }
+    this.instanceDirectory.stage(report.regionID, this.createInstanceDirectoryEntries(report.receivedAt), report.receivedAt);
+    this.ctx.waitUntil(this.instanceDirectory.flush());
 
     for (const result of results) {
       if (result.revision === 0)
@@ -740,6 +752,51 @@ export class DataCenterState extends DurableObject<Env> {
     };
   }
 
+  private createInstanceDirectoryEntries(now: number): InstanceDirectoryEntry[] {
+    const entries: InstanceDirectoryEntry[] = [];
+    const rows = Array.from(this.sql.exec<InstanceRow>(
+      `SELECT zone_server_id, instance_epoch, revision, last_received_at,
+              ce_last_seen_json AS event_last_seen_json, area_tracks_json, updated_at
+       FROM instance_state WHERE last_received_at >= ? ORDER BY last_received_at DESC`,
+      now - INSTANCE_RETENTION_SECONDS
+    ));
+
+    for (const row of rows) {
+      const eventLastSeen = JSON.parse(row.event_last_seen_json) as Record<string, DurableEventState>;
+      const areaTracks = this.parseAreaTracks(row.area_tracks_json, row.event_last_seen_json, row.last_received_at);
+      const lastActiveAt = this.getLatestEventSpawnedAt(eventLastSeen) || row.last_received_at;
+      const areas: InstanceDirectoryArea[] = [];
+
+      for (const [areaCode, collection] of Object.entries(areaTracks)) {
+        const area = getAreaByCode(areaCode);
+        if (!area) continue;
+        const tracks = this.toSnapshotTracks(collection, now);
+        if (tracks.length === 0) continue;
+        const areaLastActiveAt = tracks.reduce((latest, track) => Math.max(latest, track.lastReceivedAt), 0);
+        areas.push({
+          territoryID: area.territoryID,
+          areaCode: area.code,
+          gameplay: area.gameplay,
+          lastActiveAt: areaLastActiveAt,
+          activeUntil: areaLastActiveAt + TRACK_ACTIVE_WINDOW_SECONDS
+        });
+      }
+
+      areas.sort((left, right) => right.lastActiveAt - left.lastActiveAt || left.territoryID - right.territoryID);
+      entries.push({
+        instanceID: row.zone_server_id,
+        instanceEpoch: row.instance_epoch,
+        lastActiveAt,
+        activeUntil: lastActiveAt + TRACK_ACTIVE_WINDOW_SECONDS,
+        expiresAt: lastActiveAt + INSTANCE_RETENTION_SECONDS,
+        areas
+      });
+    }
+
+    entries.sort((left, right) => right.lastActiveAt - left.lastActiveAt || left.instanceID - right.instanceID);
+    return entries;
+  }
+
   private toSnapshotInstance(state: DurableInstanceState, now = Math.floor(Date.now() / 1000)): SnapshotInstance {
     const eventLastSeen = this.toSnapshotEvents(state.eventLastSeen);
     const lastReceivedAt = this.getLatestEventSpawnedAt(state.eventLastSeen) || state.lastReceivedAt;
@@ -1009,7 +1066,11 @@ export class DataCenterState extends DurableObject<Env> {
   private getNextAlarm(): number {
     const interval = 3_600_000;
     const maintenanceAt = (Math.floor(Date.now() / interval) + 1) * interval;
-    return Math.min(maintenanceAt, this.eventSnapshots.nextRetryAt ?? maintenanceAt);
+    return Math.min(
+      maintenanceAt,
+      this.eventSnapshots.nextRetryAt ?? maintenanceAt,
+      this.instanceDirectory.nextPublishAt ?? maintenanceAt
+    );
   }
 }
 
