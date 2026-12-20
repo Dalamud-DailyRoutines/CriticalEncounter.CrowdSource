@@ -1,9 +1,13 @@
-import { hasRegion } from "./catalog";
+import { getRegionForDataCenter, hasRegion } from "./catalog";
 import type { Env } from "./models";
 import { jsonError } from "./validation";
 
-export async function handleRealtime(request: Request, env: Env, regionID: number): Promise<Response> {
-  if (!Number.isSafeInteger(regionID) || !hasRegion(regionID)) return jsonError("unsupported_region", 404);
+export async function handleRealtime(request: Request, env: Env, regionOrDataCenterID: number): Promise<Response> {
+  if (!Number.isSafeInteger(regionOrDataCenterID)) return jsonError("unsupported_region", 404);
+  const regionID = hasRegion(regionOrDataCenterID)
+    ? regionOrDataCenterID
+    : getRegionForDataCenter(regionOrDataCenterID);
+  if (!regionID) return jsonError("unsupported_region", 404);
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
     return jsonError("websocket_required", 426);
 

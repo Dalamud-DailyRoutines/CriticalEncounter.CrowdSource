@@ -23,7 +23,13 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
-function invalid(message: string, status = 400): ValidationFailure {
+function invalid(message: string, status = 400, context?: Record<string, unknown>): ValidationFailure {
+  console.warn(JSON.stringify({
+    event: "report.rejected",
+    status,
+    error: message,
+    ...(context ?? {})
+  }));
   return { response: jsonResponse({ error: message }, status) };
 }
 
@@ -96,37 +102,47 @@ export async function validateReport(request: Request, env: Env, receivedAt: num
 
   if (payload === null || typeof payload !== "object") return invalid("invalid_payload");
   const report = payload as Partial<ReportRequest>;
+  const reportContext = {
+    pluginVersion: typeof report.pluginVersion === "string" ? report.pluginVersion : undefined,
+    dataCenterID: typeof report.dataCenterID === "number" ? report.dataCenterID : undefined,
+    territoryID: typeof report.territoryID === "number" ? report.territoryID : undefined,
+    zoneServerID: typeof report.zoneServerID === "number" ? report.zoneServerID : undefined
+  };
 
-  if (report.schemaVersion !== 2) return invalid("unsupported_schema", 422);
+  if (report.schemaVersion !== 2) return invalid("unsupported_schema", 422, reportContext);
   if (!isInteger(report.currentWorldID) || !isInteger(report.dataCenterID) ||
       !isInteger(report.territoryID) || !isInteger(report.zoneServerID) ||
       !isInteger(report.observedAt))
-    return invalid("invalid_numeric_field");
-  if (report.zoneServerID < 1 || report.zoneServerID > 4294967295) return invalid("invalid_zone_server");
+    return invalid("invalid_numeric_field", 400, reportContext);
+  if (report.zoneServerID < 1 || report.zoneServerID > 4294967295) return invalid("invalid_zone_server", 400, reportContext);
 
   const expectedDataCenter = getDataCenterForWorld(report.currentWorldID);
   if (expectedDataCenter === undefined || expectedDataCenter !== report.dataCenterID)
-    return invalid("world_data_center_mismatch");
+    return invalid("world_data_center_mismatch", 400, reportContext);
 
   const regionID = getRegionForDataCenter(report.dataCenterID);
-  if (!regionID) return invalid("unsupported_data_center");
+  if (!regionID) return invalid("unsupported_data_center", 400, reportContext);
 
   const area = getAreaForTerritory(report.territoryID);
-  if (!area) return invalid("unsupported_territory");
+  if (!area) return invalid("unsupported_territory", 400, reportContext);
   const serverGroup = getServerGroupForRegion(regionID);
   if (!serverGroup || !area.serverGroups.includes(serverGroup))
-    return invalid("unsupported_territory_for_server");
+    return invalid("unsupported_territory_for_server", 400, reportContext);
   if (report.observedAt < receivedAt - 1800 || report.observedAt > receivedAt + 120)
-    return invalid("invalid_observed_at");
+    return invalid("invalid_observed_at", 400, { ...reportContext, observedAtDelta: report.observedAt - receivedAt });
   if (typeof report.reporterEpochID !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(report.reporterEpochID))
-    return invalid("invalid_reporter_epoch");
+    return invalid("invalid_reporter_epoch", 400, reportContext);
   if (typeof report.pluginVersion !== "string" || !/^[A-Za-z0-9.+-]{1,32}$/.test(report.pluginVersion))
-    return invalid("invalid_plugin_version");
+    return invalid("invalid_plugin_version", 400, reportContext);
   if (!Array.isArray(report.events) || report.events.length < 1 || report.events.length > 8)
-    return invalid("invalid_event_count");
+    return invalid("invalid_event_count", 400, reportContext);
 
+  let invalidEventReason: string | undefined;
   const events = report.events.map(event => {
-    if (event === null || typeof event !== "object") return null;
+    if (event === null || typeof event !== "object") {
+      invalidEventReason ??= "invalid_event_shape";
+      return null;
+    }
     const candidate = event as Partial<{
       eventType: unknown;
       eventID: unknown;
@@ -136,11 +152,18 @@ export async function validateReport(request: Request, env: Env, receivedAt: num
     if (!isEventType(candidate.eventType) ||
         !isInteger(candidate.eventID) ||
         !isInteger(candidate.spawnedAt) ||
-        !isObservedState(candidate.eventType, candidate.observedState))
+        !isObservedState(candidate.eventType, candidate.observedState)) {
+      invalidEventReason ??= "invalid_event_field";
       return null;
-    if (!hasEvent(report.territoryID!, candidate.eventType, candidate.eventID)) return null;
-    if (candidate.spawnedAt < receivedAt - 1800 || candidate.spawnedAt > receivedAt + 120)
+    }
+    if (!hasEvent(report.territoryID!, candidate.eventType, candidate.eventID)) {
+      invalidEventReason ??= "unsupported_event";
       return null;
+    }
+    if (candidate.spawnedAt < receivedAt - 1800 || candidate.spawnedAt > receivedAt + 120) {
+      invalidEventReason ??= "invalid_spawned_at";
+      return null;
+    }
     return {
       eventType: candidate.eventType,
       eventID: candidate.eventID,
@@ -149,7 +172,8 @@ export async function validateReport(request: Request, env: Env, receivedAt: num
     };
   });
 
-  if (events.some(event => event === null)) return invalid("invalid_event");
+  if (events.some(event => event === null))
+    return invalid("invalid_event", 400, { ...reportContext, reason: invalidEventReason });
 
   return {
     report: {

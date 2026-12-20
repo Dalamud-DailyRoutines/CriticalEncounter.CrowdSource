@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { REGIONS, getAreaByCode, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
+import { getAreaByCode, getAreaForTerritory, getTrackResetWindowSeconds, type EventArea } from "../catalog";
 import { countTrackCEMatches, hasTrackConflict, haveTrackCEMatch, haveTrackConflict } from "../instanceTrackRules";
 import { EventSnapshots } from "../eventSnapshots";
 import { InstanceDirectory } from "../instanceDirectory";
@@ -47,6 +47,16 @@ interface CountRow extends Record<string, SqlStorageValue> {
   count: number;
 }
 
+interface InstanceReporterCountRow extends Record<string, SqlStorageValue> {
+  zone_server_id: number;
+  count: number;
+}
+
+interface EdgeReporterEstimate {
+  count: number;
+  updatedAt: number;
+}
+
 interface ActivityWindowRow extends Record<string, SqlStorageValue> {
   instance_count: number;
 }
@@ -66,11 +76,14 @@ interface Metrics {
 const TRACK_ACTIVE_WINDOW_SECONDS = 20 * 60;
 const INSTANCE_EPOCH_GAP_SECONDS = 3_600;
 const INSTANCE_RETENTION_SECONDS = 86_400;
+const REPORTER_ACTIVE_WINDOW_SECONDS = 3_600;
+const EDGE_ESTIMATE_TTL_SECONDS = 600;
 
 export class DataCenterState extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly eventSnapshots: EventSnapshots;
   private readonly instanceDirectory: InstanceDirectory;
+  private readonly edgeReporterEstimates = new Map<number, EdgeReporterEstimate>();
   private regionID = 0;
   private revision = 0;
   private metrics: Metrics = { accepted: 0, duplicate: 0, invalid: 0, stale: 0 };
@@ -140,6 +153,14 @@ export class DataCenterState extends DurableObject<Env> {
         rows_written INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (window_started_at)
       ) WITHOUT ROWID;
+
+      CREATE TABLE IF NOT EXISTS reporter_instance_active
+      (
+        zone_server_id INTEGER NOT NULL,
+        reporter_epoch_id TEXT NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (zone_server_id, reporter_epoch_id)
+      ) WITHOUT ROWID;
     `);
 
     const instanceColumns = Array.from(this.sql.exec<ColumnRow>("PRAGMA table_info(instance_state)"));
@@ -208,7 +229,9 @@ export class DataCenterState extends DurableObject<Env> {
     this.sql.exec("DELETE FROM instance_window WHERE window_started_at < ?", oldestWindow);
     this.sql.exec("DELETE FROM activity_window WHERE window_started_at < ?", oldestWindow);
     this.sql.exec("DELETE FROM request_window WHERE window_started_at < ?", oldestWindow);
+    this.sql.exec("DELETE FROM reporter_instance_active WHERE last_seen_at < ?", now - REPORTER_ACTIVE_WINDOW_SECONDS);
     this.sql.exec("DELETE FROM daily_metrics WHERE day < ?", new Date((now - 7 * 86_400) * 1000).toISOString().slice(0, 10));
+    this.pruneEdgeReporterEstimates(now);
     this.eventSnapshots.prune(now);
     for (const history of this.eventSnapshots.activeHistories) {
       const state = this.loadInstance(history.instanceID);
@@ -249,9 +272,12 @@ export class DataCenterState extends DurableObject<Env> {
   private async processReport(request: Request): Promise<Response> {
     const report = await request.json<NormalizedReport>();
     const requestID = request.headers.get("x-request-id") ?? crypto.randomUUID();
+    const rawEdgeCount = Number(request.headers.get("x-edge-reporter-count") ?? 1);
+    const edgeReporterCount = Number.isSafeInteger(rawEdgeCount) && rawEdgeCount >= 1 ? rawEdgeCount : 1;
     this.regionID = report.regionID;
     const activityWindow = Math.floor(report.receivedAt / 3600) * 3600;
-    let rowsWritten = this.updateActivityWindow(activityWindow, report.reporterEpochID, report.zoneServerID);
+    this.updateEdgeReporterEstimate(report.zoneServerID, edgeReporterCount, report.receivedAt);
+    let rowsWritten = this.updateActivityWindow(activityWindow, report.reporterEpochID, report.zoneServerID, report.receivedAt);
 
     const state = this.loadInstance(report.zoneServerID) ?? this.createInstanceState(report);
 
@@ -329,18 +355,22 @@ export class DataCenterState extends DurableObject<Env> {
       activityWindow
     ));
     const reporterRows = Array.from(this.sql.exec<CountRow>(
-      `SELECT reporter_count AS count FROM reporter_instance_count
-       WHERE window_started_at = ? AND zone_server_id = ?`,
-      activityWindow,
-      report.zoneServerID
+      `SELECT COUNT(*) AS count FROM reporter_instance_active
+       WHERE zone_server_id = ? AND last_seen_at >= ?`,
+      report.zoneServerID,
+      report.receivedAt - REPORTER_ACTIVE_WINDOW_SECONDS
     ));
-    const activeReporterCount = Math.max(1, reporterRows[0]?.count ?? 1);
+    const activeReporterCount = Math.max(
+      1,
+      reporterRows[0]?.count ?? 1,
+      this.getEdgeReporterEstimate(report.zoneServerID, report.receivedAt)
+    );
     const activeInstanceCount = Math.max(1, activityRows[0]?.instance_count ?? 1);
     const elapsedWindowSeconds = Math.max(300, report.receivedAt - activityWindow + 1);
     const reportRequestsPerHour = requestWindow.request_count * 3600 / elapsedWindowSeconds;
     const sqlRowsWrittenPerHour = requestWindow.rows_written * 3600 / elapsedWindowSeconds;
     const targetReporterCount = getTargetReporterCount(reportRequestsPerHour, sqlRowsWrittenPerHour);
-    const samplingRate = Math.min(1, targetReporterCount / activeReporterCount);
+    const samplingRate = computeSamplingRate(targetReporterCount, activeReporterCount);
     const response: ReportResponse = {
       requestID,
       serverTime: report.receivedAt,
@@ -754,6 +784,18 @@ export class DataCenterState extends DurableObject<Env> {
 
   private createInstanceDirectoryEntries(now: number): InstanceDirectoryEntry[] {
     const entries: InstanceDirectoryEntry[] = [];
+    const targetReporterCount = this.getCurrentTargetReporterCount(now);
+    const reporterCountByInstance = new Map<number, number>();
+    const activeReporterRows = Array.from(this.sql.exec<InstanceReporterCountRow>(
+      `SELECT zone_server_id, COUNT(*) AS count
+       FROM reporter_instance_active
+       WHERE last_seen_at >= ?
+       GROUP BY zone_server_id`,
+      now - REPORTER_ACTIVE_WINDOW_SECONDS
+    ));
+    for (const row of activeReporterRows)
+      reporterCountByInstance.set(row.zone_server_id, row.count);
+
     const rows = Array.from(this.sql.exec<InstanceRow>(
       `SELECT zone_server_id, instance_epoch, revision, last_received_at,
               ce_last_seen_json AS event_last_seen_json, area_tracks_json, updated_at
@@ -783,12 +825,19 @@ export class DataCenterState extends DurableObject<Env> {
       }
 
       areas.sort((left, right) => right.lastActiveAt - left.lastActiveAt || left.territoryID - right.territoryID);
+      const activeReporterCount = Math.max(
+        1,
+        reporterCountByInstance.get(row.zone_server_id) ?? 0,
+        this.getEdgeReporterEstimate(row.zone_server_id, now)
+      );
       entries.push({
         instanceID: row.zone_server_id,
         instanceEpoch: row.instance_epoch,
         lastActiveAt,
         activeUntil: lastActiveAt + TRACK_ACTIVE_WINDOW_SECONDS,
         expiresAt: lastActiveAt + INSTANCE_RETENTION_SECONDS,
+        activeReporterCount,
+        samplingRate: computeSamplingRate(targetReporterCount, activeReporterCount),
         areas
       });
     }
@@ -983,41 +1032,25 @@ export class DataCenterState extends DurableObject<Env> {
     return { eventType, eventID, spawnedAt, status, revision };
   }
 
-  private updateActivityWindow(windowStartedAt: number, reporterEpochID: string, zoneServerID: number): number {
+  private updateActivityWindow(
+    windowStartedAt: number,
+    reporterEpochID: string,
+    zoneServerID: number,
+    observedAt: number
+  ): number {
     let rowsWritten = this.sql.exec(
       `INSERT OR IGNORE INTO activity_window (window_started_at, reporter_count, instance_count)
        VALUES (?, 0, 0)`,
       windowStartedAt
     ).rowsWritten;
     rowsWritten += this.sql.exec(
-      `INSERT OR IGNORE INTO reporter_instance_count
-       (window_started_at, zone_server_id, reporter_count) VALUES (?, ?, 0)`,
-      windowStartedAt,
-      zoneServerID
-    ).rowsWritten;
-
-    const reporterRows = Array.from(this.sql.exec<CountRow>(
-      `SELECT 1 AS count FROM reporter_instance_window
-       WHERE window_started_at = ? AND zone_server_id = ? AND reporter_epoch_id = ?`,
-      windowStartedAt,
+      `INSERT INTO reporter_instance_active (zone_server_id, reporter_epoch_id, last_seen_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(zone_server_id, reporter_epoch_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`,
       zoneServerID,
-      reporterEpochID
-    ));
-    if (reporterRows.length === 0) {
-      rowsWritten += this.sql.exec(
-        `INSERT INTO reporter_instance_window
-         (window_started_at, zone_server_id, reporter_epoch_id) VALUES (?, ?, ?)`,
-        windowStartedAt,
-        zoneServerID,
-        reporterEpochID
-      ).rowsWritten;
-      rowsWritten += this.sql.exec(
-        `UPDATE reporter_instance_count SET reporter_count = reporter_count + 1
-         WHERE window_started_at = ? AND zone_server_id = ?`,
-        windowStartedAt,
-        zoneServerID
-      ).rowsWritten;
-    }
+      reporterEpochID,
+      observedAt
+    ).rowsWritten;
 
     const instanceRows = Array.from(this.sql.exec<CountRow>(
       `SELECT 1 AS count FROM instance_window
@@ -1037,6 +1070,48 @@ export class DataCenterState extends DurableObject<Env> {
       ).rowsWritten;
     }
     return rowsWritten;
+  }
+
+  private updateEdgeReporterEstimate(zoneServerID: number, edgeReporterCount: number, now: number): void {
+    const existing = this.edgeReporterEstimates.get(zoneServerID);
+    if (existing && now - existing.updatedAt <= EDGE_ESTIMATE_TTL_SECONDS) {
+      existing.count = Math.max(existing.count, edgeReporterCount);
+      existing.updatedAt = now;
+      return;
+    }
+    this.edgeReporterEstimates.set(zoneServerID, { count: edgeReporterCount, updatedAt: now });
+  }
+
+  private getEdgeReporterEstimate(zoneServerID: number, now: number): number {
+    const existing = this.edgeReporterEstimates.get(zoneServerID);
+    if (!existing) return 1;
+    if (now - existing.updatedAt > EDGE_ESTIMATE_TTL_SECONDS) {
+      this.edgeReporterEstimates.delete(zoneServerID);
+      return 1;
+    }
+    return existing.count;
+  }
+
+  private pruneEdgeReporterEstimates(now: number): void {
+    for (const [zoneServerID, estimate] of this.edgeReporterEstimates) {
+      if (now - estimate.updatedAt > EDGE_ESTIMATE_TTL_SECONDS)
+        this.edgeReporterEstimates.delete(zoneServerID);
+    }
+  }
+
+  private getCurrentTargetReporterCount(now: number): number {
+    const activityWindow = Math.floor(now / 3600) * 3600;
+    const rows = Array.from(this.sql.exec<RequestWindowRow>(
+      `SELECT request_count, rows_written FROM request_window
+       WHERE window_started_at = ?`,
+      activityWindow
+    ));
+    const current = rows[0];
+    if (!current) return 3;
+    const elapsedWindowSeconds = Math.max(300, now - activityWindow + 1);
+    const reportRequestsPerHour = current.request_count * 3600 / elapsedWindowSeconds;
+    const sqlRowsWrittenPerHour = current.rows_written * 3600 / elapsedWindowSeconds;
+    return getTargetReporterCount(reportRequestsPerHour, sqlRowsWrittenPerHour);
   }
 
   private updateRequestWindow(windowStartedAt: number, rowsWritten: number): RequestWindowRow {
@@ -1076,17 +1151,20 @@ export class DataCenterState extends DurableObject<Env> {
 
 function getTargetReporterCount(reportRequestsPerHour: number, sqlRowsWrittenPerHour: number): number {
   const utilization = Math.max(
-    reportRequestsPerHour / REPORT_REQUEST_BUDGET_PER_REGION_HOUR,
-    sqlRowsWrittenPerHour / SQL_WRITE_BUDGET_PER_REGION_HOUR
+    reportRequestsPerHour / REPORT_REQUEST_BUDGET_PER_HOUR,
+    sqlRowsWrittenPerHour / SQL_WRITE_BUDGET_PER_HOUR
   );
-  if (utilization >= 1)
-    return 1;
-  if (utilization >= 0.5)
+  if (utilization >= 0.8)
     return 2;
   return 3;
 }
 
-const DAILY_REPORT_REQUEST_BUDGET = 70_000;
-const REPORT_REQUEST_BUDGET_PER_REGION_HOUR = DAILY_REPORT_REQUEST_BUDGET / REGIONS.length / 24;
+function computeSamplingRate(targetReporterCount: number, activeReporterCount: number): number {
+  const raw = Math.min(1, targetReporterCount / Math.max(1, activeReporterCount));
+  return Math.round(raw * 1000) / 1000;
+}
+
+const DAILY_REPORT_REQUEST_BUDGET = 48_000;
+const REPORT_REQUEST_BUDGET_PER_HOUR = DAILY_REPORT_REQUEST_BUDGET / 24;
 const DAILY_REPORT_SQL_WRITE_BUDGET = 70_000;
-const SQL_WRITE_BUDGET_PER_REGION_HOUR = DAILY_REPORT_SQL_WRITE_BUDGET / REGIONS.length / 24;
+const SQL_WRITE_BUDGET_PER_HOUR = DAILY_REPORT_SQL_WRITE_BUDGET / 24;

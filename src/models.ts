@@ -158,6 +158,8 @@ export interface InstanceDirectoryEntry {
   lastActiveAt: number;
   activeUntil: number;
   expiresAt: number;
+  activeReporterCount: number;
+  samplingRate: number;
   areas: InstanceDirectoryArea[];
 }
 
