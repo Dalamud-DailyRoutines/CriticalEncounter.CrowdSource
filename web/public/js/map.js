@@ -23,8 +23,8 @@ function createLeafletMap() {
     attributionControl: false,
     crs: L.CRS.Simple,
     inertiaMaxSpeed: 5_000,
-    maxBounds: [[-360, -360], [MAP_SIZE + 360, MAP_SIZE + 360]],
-    maxBoundsViscosity: 0.75,
+    maxBounds: [[-MAP_SIZE, -MAP_SIZE], [MAP_SIZE * 2, MAP_SIZE * 2]],
+    maxBoundsViscosity: 0.6,
     maxZoom: 3,
     minZoom: -3,
     zoomSnap: 0,
@@ -44,19 +44,24 @@ function toLatLng(mapX, mapY) {
 }
 
 function getViewportPadding() {
+  const topbar = document.querySelector(".hud-topbar");
+  const topOffset = topbar ? Math.ceil(topbar.getBoundingClientRect().bottom) + 12 : 128;
   const mobile = window.innerWidth <= 960;
   if (mobile) {
+    const drawerHeight = state.drawerCollapsed
+      ? 0
+      : elements.inspectorDrawer?.getBoundingClientRect().height || Math.round(window.innerHeight * 0.44);
     return {
-      paddingTopLeft: [12, 118],
-      paddingBottomRight: [12, state.drawerCollapsed ? 76 : Math.round(window.innerHeight * 0.44) + 16]
+      paddingTopLeft: [12, topOffset],
+      paddingBottomRight: [12, drawerHeight + 68]
     };
   }
   const drawerWidth = state.drawerCollapsed
     ? 0
     : elements.inspectorDrawer?.getBoundingClientRect().width || 440;
   return {
-    paddingTopLeft: [18, 112],
-    paddingBottomRight: [drawerWidth + 28, 56]
+    paddingTopLeft: [20, topOffset],
+    paddingBottomRight: [drawerWidth + 32, 64]
   };
 }
 
