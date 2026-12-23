@@ -323,8 +323,8 @@ dt {
   position: absolute;
   left: 38px;
   top: 50%;
-  transform: translateY(-50%) translateX(-4px);
-  max-width: 170px;
+  transform: translateY(-50%);
+  max-width: 156px;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--beacon-border);
@@ -338,14 +338,13 @@ dt {
   text-overflow: ellipsis;
   box-shadow: 0 6px 18px rgb(0 0 0 / 38%);
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+  transition: border-color 150ms var(--ease), max-width 150ms var(--ease);
 }
 
 .hud-pin:hover .hud-pin-tag,
 .hud-pin.is-focused .hud-pin-tag {
-  opacity: 1;
-  transform: translateY(-50%) translateX(0);
+  max-width: 240px;
+  border-color: var(--beacon);
 }
 
 .hud-pin--cooldown .hud-pin-ring,
