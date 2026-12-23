@@ -27,7 +27,7 @@ function createLeafletMap() {
     maxBoundsViscosity: 0.75,
     maxZoom: 3,
     minZoom: -3,
-    zoomSnap: 0.25,
+    zoomSnap: 0,
     zoomDelta: 0.5,
     zoomControl: false
   });
@@ -47,13 +47,16 @@ function getViewportPadding() {
   const mobile = window.innerWidth <= 960;
   if (mobile) {
     return {
-      paddingTopLeft: [16, 128],
-      paddingBottomRight: [16, state.drawerCollapsed ? 96 : Math.round(window.innerHeight * 0.44)]
+      paddingTopLeft: [12, 118],
+      paddingBottomRight: [12, state.drawerCollapsed ? 76 : Math.round(window.innerHeight * 0.44) + 16]
     };
   }
+  const drawerWidth = state.drawerCollapsed
+    ? 0
+    : elements.inspectorDrawer?.getBoundingClientRect().width || 440;
   return {
-    paddingTopLeft: [28, 136],
-    paddingBottomRight: [state.drawerCollapsed ? 28 : 416, 76]
+    paddingTopLeft: [18, 112],
+    paddingBottomRight: [drawerWidth + 28, 56]
   };
 }
 
@@ -117,8 +120,13 @@ async function ensureAreaMapLoaded(area) {
   loadingAreaID = area.mapID;
   setMapStatus(t("mapLoading"));
 
+  const mapUrl = `/assets/eorzea-map/maps/${area.mapID}.webp`;
+  const backdrop = document.querySelector("#mapBackdrop");
+  if (backdrop)
+    backdrop.style.backgroundImage = `url("${mapUrl}")`;
+
   const overlay = L.imageOverlay(
-    `/assets/eorzea-map/maps/${area.mapID}.webp`,
+    mapUrl,
     [[0, 0], [MAP_SIZE, MAP_SIZE]],
     { interactive: false, className: "ce-map-image" }
   );
@@ -417,8 +425,11 @@ export function focusMapEvent(area, catalogEvent) {
 
   const mobile = window.innerWidth <= 960;
   const point = state.map.project(latLng, nextZoom);
-  const offsetX = mobile || state.drawerCollapsed ? 0 : 190;
-  const offsetY = mobile && !state.drawerCollapsed ? 120 : -30;
+  const drawerWidth = state.drawerCollapsed
+    ? 0
+    : elements.inspectorDrawer?.getBoundingClientRect().width || 440;
+  const offsetX = mobile || state.drawerCollapsed ? 0 : Math.round(drawerWidth / 2);
+  const offsetY = mobile && !state.drawerCollapsed ? 120 : -24;
   const adjustedLatLng = state.map.unproject(point.add([offsetX, offsetY]), nextZoom);
 
   state.map.flyTo(adjustedLatLng, nextZoom, { duration: 0.45, easeLinearity: 0.25 });
