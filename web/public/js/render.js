@@ -5,6 +5,7 @@ import {
   getSelectedRegion,
   getAreaStorageKey,
   getAreasForServerGroup,
+  getEventKey,
   updateURL,
   TRACK_ACTIVE_WINDOW_SECONDS
 } from "./state.js";
@@ -21,7 +22,17 @@ import {
   copyTextToClipboard,
   showToast
 } from "./rules.js";
-import { openEventMap, openAreaMap } from "./map.js";
+import { syncLiveMap, focusMapEvent } from "./map.js";
+
+const QUICK_INSTANCE_LIMIT = 5;
+
+export function setInstancePopoverOpen(open) {
+  state.instancePopoverOpen = open;
+  elements.instancePopover.hidden = !open;
+  elements.instancePickerTrigger.setAttribute("aria-expanded", String(open));
+  if (open)
+    elements.instanceSearch.focus();
+}
 
 export function render() {
   renderSummary();
@@ -44,6 +55,14 @@ export function renderSortControl() {
   elements.instanceSearchClear.hidden = state.instanceSearch === "";
 }
 
+function getSortedInstances() {
+  const instances = [...state.instances.values()];
+  instances.sort(state.sort === "server"
+    ? (left, right) => left.zoneServerID - right.zoneServerID
+    : (left, right) => right.lastReceivedAt - left.lastReceivedAt);
+  return instances;
+}
+
 export function renderInstances() {
   const visibleAreas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
   const gameplayEventKeys = new Map(state.catalog.gameplays.map(gameplay => [gameplay.code, new Set()]));
@@ -54,12 +73,12 @@ export function renderInstances() {
       eventKeys.add(`${area.territoryID}:${event.eventType}:${event.eventID}`);
   }
 
+  const allSorted = getSortedInstances();
+  renderQuickInstances(allSorted);
+
   const query = state.instanceSearch.trim();
-  const instances = [...state.instances.values()]
+  const instances = allSorted
     .filter(instance => query === "" || String(instance.zoneServerID).includes(query));
-  instances.sort(state.sort === "server"
-    ? (left, right) => left.zoneServerID - right.zoneServerID
-    : (left, right) => right.lastReceivedAt - left.lastReceivedAt);
 
   if (instances.length === 0) {
     const empty = document.createElement("p");
@@ -85,6 +104,38 @@ export function renderInstances() {
     fragment.append(createInstanceButton(instance, gameplayEventKeys));
 
   elements.instanceList.replaceChildren(fragment);
+}
+
+function renderQuickInstances(sortedInstances) {
+  const now = getServerNowSeconds();
+  const selected = state.selectedZoneServerID === null
+    ? null
+    : sortedInstances.find(item => item.zoneServerID === state.selectedZoneServerID);
+
+  const picked = [];
+  if (selected)
+    picked.push(selected);
+  for (const item of sortedInstances) {
+    if (picked.length >= QUICK_INSTANCE_LIMIT)
+      break;
+    if (item !== selected)
+      picked.push(item);
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const instance of picked) {
+    const active = now - instance.lastReceivedAt < TRACK_ACTIVE_WINDOW_SECONDS;
+    const isCurrent = instance.zoneServerID === state.selectedZoneServerID;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "quick-instance-pill";
+    button.ariaCurrent = String(isCurrent);
+    button.title = `${t("instanceId", { id: instance.zoneServerID })} · ${formatRelativeTime(instance.lastReceivedAt)}`;
+    button.innerHTML = `<span class="instance-dot ${active ? "active" : "idle"}" aria-hidden="true"></span><span class="quick-instance-id">${instance.zoneServerID}</span>`;
+    button.addEventListener("click", () => selectInstance(instance));
+    fragment.append(button);
+  }
+  elements.quickInstanceList.replaceChildren(fragment);
 }
 
 function createInstanceButton(instance, gameplayEventKeys) {
@@ -116,6 +167,7 @@ function createInstanceButton(instance, gameplayEventKeys) {
   button.addEventListener("click", event => {
     const gameplay = event.target.closest(".instance-gameplay");
     selectInstance(instance, gameplay ? gameplay.dataset.gameplay : null);
+    setInstancePopoverOpen(false);
   });
   return button;
 }
@@ -132,6 +184,7 @@ function hasInstanceGameplayData(instance, gameplayCode, eventKeys) {
 export function selectInstance(instance, gameplayCode = null) {
   state.selectedZoneServerID = instance.zoneServerID;
   state.selectedTrackIDs.clear();
+  state.focusedEventKey = null;
 
   const areas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
   if (gameplayCode !== null) {
@@ -204,60 +257,104 @@ function getSelectedAreaTrack(instance, areaCode) {
   };
 }
 
+function resolveCurrentArea(areas) {
+  if (areas.length === 0)
+    return null;
+  const serverGroup = getSelectedRegion()?.serverGroup;
+  const storedAreaCode = serverGroup ? localStorage.getItem(getAreaStorageKey(serverGroup)) : null;
+  if (!areas.some(area => area.code === state.selectedAreaCode)) {
+    state.selectedAreaCode = areas.some(area => area.code === storedAreaCode)
+      ? storedAreaCode
+      : areas[0].code;
+  }
+  return areas.find(item => item.code === state.selectedAreaCode) ?? areas[0];
+}
+
+function handleMapMarkerSelect(eventKey) {
+  state.focusedEventKey = eventKey;
+  const cards = elements.areaList.querySelectorAll(".event-card");
+  let matchedCard = null;
+  for (const card of cards) {
+    const isMatch = card.dataset.eventKey === eventKey;
+    card.classList.toggle("is-focused", isMatch);
+    if (isMatch)
+      matchedCard = card;
+  }
+
+  if (state.drawerCollapsed) {
+    state.drawerCollapsed = false;
+    document.body.classList.remove("drawer-collapsed");
+    elements.drawerToggle.setAttribute("aria-expanded", "true");
+  }
+
+  matchedCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
 export function renderDetails() {
   const instance = state.selectedZoneServerID === null
     ? null
     : state.instances.get(state.selectedZoneServerID);
+  const areas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
+  const area = resolveCurrentArea(areas);
+  const languageCode = getSelectedLanguage().code;
+
+  if (area)
+    elements.areaSwitcherHost.replaceChildren(createAreaSwitcher(areas, instance, languageCode));
+  else
+    elements.areaSwitcherHost.replaceChildren();
+
   elements.emptyState.hidden = Boolean(instance);
   elements.areaList.hidden = !instance;
   elements.instanceConflict.hidden = true;
   elements.instanceTrackSelector.replaceChildren();
-  elements.copyInstanceIdBtn.hidden = !instance;
-  elements.copyShareLinkBtn.hidden = !instance;
+  elements.detailActions.hidden = !instance;
 
   if (!instance) {
     elements.detailHeading.textContent = t("selectInstance");
     elements.instanceMeta.textContent = "";
+    elements.instanceStatusBadge.hidden = true;
     elements.emptyStateText.textContent = state.instances.size > 0
       ? t("noValidInstanceSelected")
       : t("noValidInstances");
+    elements.emptyPickInstanceBtn.hidden = state.instances.size === 0;
     elements.areaList.replaceChildren();
+    if (area)
+      syncLiveMap(area, null, languageCode, handleMapMarkerSelect);
     return;
   }
 
+  const active = getServerNowSeconds() - instance.lastReceivedAt < TRACK_ACTIVE_WINDOW_SECONDS;
   elements.detailHeading.textContent = t("instanceId", { id: instance.zoneServerID });
   elements.instanceMeta.textContent = t("instanceMeta", { epoch: instance.instanceEpoch, revision: instance.revision });
+  elements.instanceStatusBadge.hidden = false;
+  elements.instanceStatusBadge.dataset.state = active ? "active" : "idle";
+  elements.instanceStatusBadge.textContent = active ? t("instanceActive") : t("instanceIdle");
 
-  const areas = getAreasForServerGroup(getSelectedRegion()?.serverGroup);
-  if (areas.length === 0) {
+  if (!area) {
     elements.areaList.replaceChildren();
     return;
   }
 
-  const storedAreaCode = localStorage.getItem(getAreaStorageKey(getSelectedRegion().serverGroup));
-  if (!areas.some(area => area.code === state.selectedAreaCode))
-    state.selectedAreaCode = areas.some(area => area.code === storedAreaCode)
-      ? storedAreaCode
-      : areas[0].code;
-
-  const area = areas.find(item => item.code === state.selectedAreaCode);
-  const languageCode = getSelectedLanguage().code;
   const track = getSelectedAreaTrack(instance, area.code);
   const viewInstance = { ...instance, eventLastSeen: track.eventLastSeen };
   renderInstanceTrackSelector(instance, area.code, track.trackID);
 
+  const profile = getCopyProfile(area.gameplay);
   const fragment = document.createDocumentFragment();
-  fragment.append(createAreaSwitcher(areas, instance, languageCode));
-  const section = document.createElement("section");
-  section.className = "area-section";
-  section.append(createEventToolbar(area, viewInstance, languageCode));
-  const tableHost = document.createElement("div");
-  tableHost.id = "eventTableHost";
-  tableHost.append(createEventTable(area, viewInstance, languageCode));
-  section.append(tableHost);
-  fragment.append(section);
+  fragment.append(createEventToolbar(area, languageCode));
+
+  const listHost = document.createElement("div");
+  listHost.id = "eventListHost";
+  listHost.className = "event-list-host";
+  listHost.append(createEventCards(area, viewInstance, languageCode));
+  fragment.append(listHost);
+
+  if (profile.enabled !== false)
+    fragment.append(createDrawerFooter(area, viewInstance, languageCode));
+
   elements.areaList.replaceChildren(fragment);
   trackNextDetailExpiry();
+  syncLiveMap(area, viewInstance, languageCode, handleMapMarkerSelect);
 }
 
 function renderInstanceTrackSelector(instance, areaCode, selectedTrackID) {
@@ -305,6 +402,8 @@ function createAreaSwitcher(areas, instance, languageCode) {
 
   const activeArea = areas.find(area => area.code === state.selectedAreaCode) ?? areas[0];
   const observedByArea = new Map(areas.map(area => {
+    if (!instance)
+      return [area.code, 0];
     const track = getSelectedAreaTrack(instance, area.code);
     const observed = area.events
       .filter(event => track.eventLastSeen[`${area.territoryID}:${event.eventType}:${event.eventID}`])
@@ -339,7 +438,7 @@ function createAreaSwitcher(areas, instance, languageCode) {
     gameplayTab.className = "gameplay-tab";
     gameplayTab.ariaPressed = String(selected);
     gameplayTab.tabIndex = selected ? 0 : -1;
-    gameplayTab.innerHTML = `<img src="/assets/icons/${gameplay.iconID}.png" alt="" width="16" height="16"><span class="gameplay-name"></span>`;
+    gameplayTab.innerHTML = `<img src="/assets/icons/${gameplay.iconID}.png" alt="" width="15" height="15"><span class="gameplay-name"></span>`;
     gameplayTab.querySelector(".gameplay-name").textContent = gameplay.localizedNames[languageCode] ?? gameplay.localizedNames.CHS;
     if (gameplayAreas.some(area => observedByArea.get(area.code) > 0)) {
       const dot = document.createElement("span");
@@ -347,11 +446,14 @@ function createAreaSwitcher(areas, instance, languageCode) {
       gameplayTab.append(dot);
     }
     gameplayTab.addEventListener("click", () => {
-      const target = findLatestArea(instance, areas, gameplay.code);
+      const target = instance
+        ? findLatestArea(instance, areas, gameplay.code)
+        : gameplayAreas[0];
       if (!target || target.code === state.selectedAreaCode)
         return;
       state.selectedAreaCode = target.code;
       state.eventSearch = "";
+      state.focusedEventKey = null;
       localStorage.setItem(getAreaStorageKey(getSelectedRegion().serverGroup), target.code);
       renderDetails();
     });
@@ -366,29 +468,30 @@ function createAreaSwitcher(areas, instance, languageCode) {
       tab.className = "area-tab";
       tab.ariaPressed = String(isSelected);
       tab.tabIndex = isSelected ? 0 : -1;
-      tab.innerHTML = `<span class="area-tab-name"></span><span class="area-tab-count">${observedByArea.get(area.code)} / ${area.events.length}</span>`;
+      const countText = instance ? `${observedByArea.get(area.code)}/${area.events.length}` : `${area.events.length}`;
+      tab.innerHTML = `<span class="area-tab-name"></span><span class="area-tab-count">${countText}</span>`;
       tab.querySelector(".area-tab-name").textContent = area.localizedNames[languageCode] ?? area.name;
       tab.addEventListener("click", () => {
         state.selectedAreaCode = area.code;
         state.eventSearch = "";
+        state.focusedEventKey = null;
         localStorage.setItem(getAreaStorageKey(getSelectedRegion().serverGroup), area.code);
         renderDetails();
-        elements.areaList.querySelector(`.area-tab[aria-pressed="true"]`)?.focus();
       });
       areaTabs.append(tab);
     }
   }
 
-  const separator = document.createElement("span");
-  separator.className = "area-switcher-sep";
-  separator.setAttribute("aria-hidden", "true");
-  bar.append(gameplayTabs, separator, areaTabs);
+  bar.append(gameplayTabs, areaTabs);
   return bar;
 }
 
-function createEventToolbar(area, viewInstance, languageCode) {
+function createEventToolbar(area, languageCode) {
   const bar = document.createElement("div");
   bar.className = "event-toolbar";
+
+  const topRow = document.createElement("div");
+  topRow.className = "event-toolbar-row";
 
   const search = document.createElement("div");
   search.className = "event-search";
@@ -401,9 +504,31 @@ function createEventToolbar(area, viewInstance, languageCode) {
   input.value = state.eventSearch;
   input.addEventListener("input", () => {
     state.eventSearch = input.value;
-    renderEventTable();
+    renderEventList();
   });
-  bar.append(search);
+
+  const sortButton = document.createElement("button");
+  sortButton.type = "button";
+  sortButton.className = "event-sort-btn";
+  const updateSortLabel = () => {
+    const indicator = state.eventSort === "desc" ? "↓" : state.eventSort === "asc" ? "↑" : "↕";
+    sortButton.textContent = `${t("lastSeen")} ${indicator}`;
+    sortButton.setAttribute("aria-label", `${t("lastSeen")} ${indicator}`);
+  };
+  updateSortLabel();
+  sortButton.addEventListener("click", () => {
+    state.eventSort = state.eventSort === "default"
+      ? "desc"
+      : state.eventSort === "desc"
+        ? "asc"
+        : "default";
+    localStorage.setItem("ce-crowdsource-event-sort", state.eventSort);
+    updateSortLabel();
+    renderEventList();
+  });
+
+  topRow.append(search, sortButton);
+  bar.append(topRow);
 
   const profile = getCopyProfile(area.gameplay);
   const filters = [["all", t("filterAll")]];
@@ -430,58 +555,46 @@ function createEventToolbar(area, viewInstance, languageCode) {
         state.eventFilter = value;
         for (const pill of pills.querySelectorAll("button"))
           pill.setAttribute("aria-pressed", String(pill.dataset.filter === value));
-        renderEventTable();
+        renderEventList();
       });
       pills.append(button);
     }
     bar.append(pills);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "toolbar-actions";
-
-  const mapButton = document.createElement("button");
-  mapButton.type = "button";
-  mapButton.className = "ghost-button";
-  mapButton.innerHTML = `
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="m9 4-6 3v13l6-3 6 3 6-3V4l-6 3-6-3Z"></path><path d="M9 4v13M15 7v13"></path>
-    </svg>
-    <span></span>`;
-  mapButton.querySelector("span").textContent = t("viewAreaMap");
-  mapButton.addEventListener("click", () => openAreaMap(area, viewInstance, languageCode));
-  actions.append(mapButton);
-
-  if (profile.enabled !== false) {
-    const copyButton = document.createElement("button");
-    copyButton.type = "button";
-    copyButton.className = "ghost-button";
-    copyButton.innerHTML = `
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="9" y="9" width="11" height="11" rx="2"></rect>
-        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-      </svg>
-      <span></span>`;
-    copyButton.querySelector("span").textContent = t("copyAreaSummary");
-    copyButton.addEventListener("click", async () => {
-      try {
-        await copyTextToClipboard(formatAreaSummaryCopyText(area, viewInstance, languageCode));
-        copyButton.classList.add("is-copied");
-        window.setTimeout(() => copyButton.classList.remove("is-copied"), 1_200);
-        showToast(t("copyAreaSummarySuccess"));
-      } catch (error) {
-        console.error(error);
-      }
-    });
-    actions.append(copyButton);
-  }
-
-  bar.append(actions);
   return bar;
 }
 
-function renderEventTable() {
-  const host = document.querySelector("#eventTableHost");
+function createDrawerFooter(area, viewInstance, languageCode) {
+  const footer = document.createElement("div");
+  footer.className = "drawer-footer";
+
+  const copyButton = document.createElement("button");
+  copyButton.type = "button";
+  copyButton.className = "primary-cta drawer-summary-cta";
+  copyButton.innerHTML = `
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="9" width="11" height="11" rx="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </svg>
+    <span></span>`;
+  copyButton.querySelector("span").textContent = t("copyAreaSummary");
+  copyButton.addEventListener("click", async () => {
+    try {
+      await copyTextToClipboard(formatAreaSummaryCopyText(area, viewInstance, languageCode));
+      copyButton.classList.add("is-copied");
+      window.setTimeout(() => copyButton.classList.remove("is-copied"), 1_200);
+      showToast(t("copyAreaSummarySuccess"));
+    } catch (error) {
+      console.error(error);
+    }
+  });
+  footer.append(copyButton);
+  return footer;
+}
+
+function renderEventList() {
+  const host = document.querySelector("#eventListHost");
   const instance = state.selectedZoneServerID === null
     ? null
     : state.instances.get(state.selectedZoneServerID);
@@ -491,37 +604,16 @@ function renderEventTable() {
 
   const track = getSelectedAreaTrack(instance, area.code);
   const viewInstance = { ...instance, eventLastSeen: track.eventLastSeen };
-  host.replaceChildren(createEventTable(area, viewInstance, getSelectedLanguage().code));
+  host.replaceChildren(createEventCards(area, viewInstance, getSelectedLanguage().code));
   trackNextDetailExpiry();
 }
 
-function createEventTable(area, viewInstance, contentLanguageCode) {
+function createEventCards(area, viewInstance, contentLanguageCode) {
   const profile = getCopyProfile(area.gameplay);
   const copyEnabled = profile.enabled !== false;
-  const actionsEnabled = copyEnabled || area.events.some(event => event.mapPosition);
-  const wrapper = document.createElement("div");
-  wrapper.className = "ce-table-wrap";
-  const table = document.createElement("table");
-  table.className = "ce-table";
-  const sortState = state.eventSort === "desc"
-    ? { ariaSort: "descending", indicator: "↓" }
-    : state.eventSort === "asc"
-      ? { ariaSort: "ascending", indicator: "↑" }
-      : { ariaSort: "none", indicator: "↕" };
-  table.innerHTML = `
-    <colgroup><col style="width:${actionsEnabled ? "58%" : "64%"}"><col style="width:${actionsEnabled ? "29%" : "36%"}">${actionsEnabled ? "<col style=\"width:13%\">" : ""}</colgroup>
-    <thead><tr><th scope="col">${t("eventName")}</th><th scope="col" class="ce-sortable" aria-sort="${sortState.ariaSort}"><button type="button" class="ce-sort-button">${t("lastSeen")}<span class="ce-sort-indicator" aria-hidden="true">${sortState.indicator}</span></button></th>${actionsEnabled ? `<th scope="col" class="ce-actions-heading">${t("copyColumn")}</th>` : ""}</tr></thead>`;
-  table.querySelector(".ce-sort-button").addEventListener("click", () => {
-    state.eventSort = state.eventSort === "default"
-      ? "desc"
-      : state.eventSort === "desc"
-        ? "asc"
-        : "default";
-    localStorage.setItem("ce-crowdsource-event-sort", state.eventSort);
-    renderEventTable();
-  });
+  const list = document.createElement("div");
+  list.className = "event-card-list";
 
-  const body = document.createElement("tbody");
   const groups = [];
   const renderedLinkedGroups = new Set();
 
@@ -531,10 +623,10 @@ function createEventTable(area, viewInstance, contentLanguageCode) {
       if (renderedLinkedGroups.has(linkedGroup))
         continue;
       renderedLinkedGroups.add(linkedGroup);
-      groups.push(createLinkedGroup(area, linkedGroup, viewInstance, contentLanguageCode, copyEnabled, actionsEnabled));
+      groups.push(createLinkedGroup(area, linkedGroup, viewInstance, contentLanguageCode, copyEnabled));
       continue;
     }
-    groups.push(createSingleGroup(area, catalogEvent, viewInstance, contentLanguageCode, copyEnabled, actionsEnabled, profile));
+    groups.push(createSingleGroup(area, catalogEvent, viewInstance, contentLanguageCode, copyEnabled, profile));
   }
 
   const visibleGroups = groups.filter(group => matchesFilter(group));
@@ -545,21 +637,16 @@ function createEventTable(area, viewInstance, contentLanguageCode) {
   }
 
   for (const group of visibleGroups)
-    body.append(...group.rows);
+    list.append(...group.nodes);
 
   if (visibleGroups.length === 0) {
-    const row = document.createElement("tr");
-    const cell = document.createElement("td");
-    cell.className = "ce-empty";
-    cell.colSpan = actionsEnabled ? 3 : 2;
-    cell.textContent = t("eventSearchEmpty");
-    row.append(cell);
-    body.append(row);
+    const empty = document.createElement("p");
+    empty.className = "ce-empty";
+    empty.textContent = t("eventSearchEmpty");
+    list.append(empty);
   }
 
-  table.append(body);
-  wrapper.append(table);
-  return wrapper;
+  return list;
 }
 
 function matchesFilter(group) {
@@ -574,39 +661,38 @@ function matchesFilter(group) {
   return query === "" || group.searchText.toLowerCase().includes(query);
 }
 
-function createSingleGroup(area, catalogEvent, viewInstance, contentLanguageCode, copyEnabled, actionsEnabled, profile) {
+function createSingleGroup(area, catalogEvent, viewInstance, contentLanguageCode, copyEnabled, profile) {
   const event = getEventLastSeen(area, catalogEvent, viewInstance);
   const status = getEventCooldownStatus(area, catalogEvent, viewInstance, profile);
   const name = getLocalizedEventName(catalogEvent, contentLanguageCode);
   const triggerDescription = catalogEvent.triggerDescriptions
     ? catalogEvent.triggerDescriptions[contentLanguageCode] ?? catalogEvent.triggerDescriptions.CHS ?? ""
     : t("naturalOccurrence");
-  const row = document.createElement("tr");
-  row.innerHTML = `
-    <td class="ce-name"><span class="ce-name-inner">${renderEventIcon(catalogEvent)}<span class="ce-name-content"><span class="ce-name-text"></span>${triggerDescription ? `<span class="ce-trigger"></span>` : ""}</span></span></td>
-    <td class="ce-last-seen"></td>${actionsEnabled ? `<td class="ce-actions"><span class="ce-actions-group"></span></td>` : ""}`;
-  row.querySelector(".ce-name-text").textContent = name;
-  if (triggerDescription)
-    row.querySelector(".ce-trigger").innerHTML = marked.parseInline(triggerDescription);
-  row.querySelector(".ce-last-seen").append(createStatusCell(status));
-  if (actionsEnabled) {
-    const group = row.querySelector(".ce-actions-group");
-    group.insertAdjacentHTML("beforeend", renderMapButton(catalogEvent));
-    bindMapButton(row, area, catalogEvent, name, viewInstance, contentLanguageCode);
-    if (copyEnabled)
-      group.append(createCopyButton(getCopyText(area, catalogEvent, viewInstance, contentLanguageCode), catalogEvent));
-  }
+
+  const card = buildEncounterCard({
+    area,
+    catalogEvent,
+    name,
+    triggerDescription,
+    statusNode: createStatusBadge(status),
+    progressNode: status.kind === "cooldown" ? createProgressBar(status.event.lastSpawnedAt, status.readyAt) : null,
+    metaNode: createLastSeenMeta(status),
+    kind: status.kind,
+    viewInstance,
+    contentLanguageCode,
+    copyEnabled
+  });
 
   return {
     event,
-    rows: [row],
+    nodes: [card],
     searchText: `${name} ${stripMarkdown(triggerDescription)}`,
     eventTypes: new Set([catalogEvent.eventType]),
     statusKinds: new Set([status.kind])
   };
 }
 
-function createLinkedGroup(area, group, viewInstance, contentLanguageCode, copyEnabled, actionsEnabled) {
+function createLinkedGroup(area, group, viewInstance, contentLanguageCode, copyEnabled) {
   const entries = getLinkedGroupEntries(area, group);
   const records = entries.map(event => ({ event, lastSeen: getEventLastSeen(area, event, viewInstance) }));
   const latest = records
@@ -620,128 +706,184 @@ function createLinkedGroup(area, group, viewInstance, contentLanguageCode, copyE
   const nextIndex = predictionActive ? (latestIndex + 1) % records.length : -1;
   const refreshAt = predictionActive ? latest.lastSeen.lastSpawnedAt + group.intervalMinutes * 60 : 0;
 
-  const rows = [];
+  const container = document.createElement("div");
+  container.className = "event-linked-group";
   const searchParts = [];
+
   for (const [index, catalogEvent] of entries.entries()) {
     const name = getLocalizedEventName(catalogEvent, contentLanguageCode);
     const triggerDescription = catalogEvent.triggerDescriptions
       ? catalogEvent.triggerDescriptions[contentLanguageCode] ?? catalogEvent.triggerDescriptions.CHS ?? ""
       : t("naturalOccurrence");
-    const row = document.createElement("tr");
-    row.className = "ce-linked-row";
-    row.innerHTML = `
-      <td class="ce-name"><span class="ce-name-inner">${renderEventIcon(catalogEvent)}<span class="ce-name-content"><span class="ce-name-text"></span>${triggerDescription ? `<span class="ce-trigger"></span>` : ""}</span></span></td>
-      <td class="ce-last-seen"></td>${actionsEnabled ? `<td class="ce-actions"><span class="ce-actions-group"></span></td>` : ""}`;
-    row.querySelector(".ce-name-text").textContent = name;
-    if (triggerDescription)
-      row.querySelector(".ce-trigger").innerHTML = marked.parseInline(triggerDescription);
 
-    const statusCell = row.querySelector(".ce-last-seen");
+    let statusNode;
+    let progressNode = null;
+    let metaNode = null;
+    let kind = "unknown";
+
     if (index === nextIndex) {
-      statusCell.append(createPredictionCell(refreshAt, records[latestIndex].lastSeen.lastSpawnedAt));
+      kind = "cooldown";
+      statusNode = createCooldownLabel(refreshAt);
+      progressNode = createProgressBar(records[latestIndex].lastSeen.lastSpawnedAt, refreshAt);
+      metaNode = document.createElement("span");
+      metaNode.className = "event-card-time";
+      metaNode.textContent = t("futureRefreshAt", { time: formatTimeOfDay(refreshAt) });
     } else if (records[index].lastSeen) {
-      statusCell.append(createStatusCell({ kind: "last-seen", event: records[index].lastSeen }));
+      kind = "last-seen";
+      statusNode = createStatusBadge({ kind: "last-seen", event: records[index].lastSeen });
+      metaNode = document.createElement("span");
+      metaNode.className = "event-card-time";
+      metaNode.textContent = formatAbsoluteTime(records[index].lastSeen.lastSpawnedAt);
     } else {
-      statusCell.append(createStatusCell({ kind: "unknown", event: null }));
+      statusNode = createStatusBadge({ kind: "unknown", event: null });
     }
 
-    if (actionsEnabled) {
-      const actions = row.querySelector(".ce-actions-group");
-      actions.insertAdjacentHTML("beforeend", renderMapButton(catalogEvent));
-      bindMapButton(row, area, catalogEvent, name, viewInstance, contentLanguageCode);
-      if (copyEnabled)
-        actions.append(createCopyButton(getCopyText(area, catalogEvent, viewInstance, contentLanguageCode), catalogEvent));
-    }
-    rows.push(row);
+    const card = buildEncounterCard({
+      area,
+      catalogEvent,
+      name,
+      triggerDescription,
+      statusNode,
+      progressNode,
+      metaNode,
+      kind,
+      viewInstance,
+      contentLanguageCode,
+      copyEnabled
+    });
+    container.append(card);
     searchParts.push(`${name} ${stripMarkdown(triggerDescription)}`);
   }
 
-  const statusKinds = new Set([predictionActive ? "cooldown" : "last-seen"]);
   return {
     event: latest?.lastSeen ?? null,
-    rows,
+    nodes: [container],
     searchText: searchParts.join(" "),
     eventTypes: new Set([group.eventType]),
-    statusKinds
+    statusKinds: new Set([predictionActive ? "cooldown" : "last-seen"])
   };
 }
 
-function renderEventIcon(catalogEvent) {
-  return catalogEvent.iconID
-    ? `<img src="/assets/icons/${catalogEvent.iconID}.png" alt="" width="20" height="20" class="ce-icon">`
-    : "";
+function buildEncounterCard({
+  area,
+  catalogEvent,
+  name,
+  triggerDescription,
+  statusNode,
+  progressNode,
+  metaNode,
+  kind,
+  viewInstance,
+  contentLanguageCode,
+  copyEnabled
+}) {
+  const eventKey = getEventKey(area, catalogEvent);
+  const card = document.createElement("article");
+  card.className = `event-card event-card--${kind}${state.focusedEventKey === eventKey ? " is-focused" : ""}`;
+  card.dataset.eventKey = eventKey;
+
+  const top = document.createElement("div");
+  top.className = "event-card-top";
+  top.append(statusNode);
+  if (metaNode)
+    top.append(metaNode);
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "event-card-title-row";
+  if (catalogEvent.iconID) {
+    const img = document.createElement("img");
+    img.src = `/assets/icons/${catalogEvent.iconID}.png`;
+    img.alt = "";
+    img.width = 20;
+    img.height = 20;
+    img.className = "ce-icon";
+    titleRow.append(img);
+  }
+  const title = document.createElement("h3");
+  title.className = "event-card-name";
+  title.textContent = name;
+  titleRow.append(title);
+
+  const bottom = document.createElement("div");
+  bottom.className = "event-card-bottom";
+
+  const triggerWrap = document.createElement("div");
+  triggerWrap.className = "event-card-sub";
+  if (triggerDescription) {
+    const trigger = document.createElement("span");
+    trigger.className = "ce-trigger";
+    trigger.innerHTML = marked.parseInline(triggerDescription);
+    triggerWrap.append(trigger);
+  }
+  if (catalogEvent.mapPosition) {
+    const coords = document.createElement("span");
+    coords.className = "event-card-coords";
+    coords.textContent = `X:${catalogEvent.mapPosition.x.toFixed(1)} Y:${catalogEvent.mapPosition.y.toFixed(1)}`;
+    triggerWrap.append(coords);
+  }
+  bottom.append(triggerWrap);
+
+  const actions = document.createElement("div");
+  actions.className = "event-card-actions";
+  if (copyEnabled)
+    actions.append(createCopyButton(getCopyText(area, catalogEvent, viewInstance, contentLanguageCode), catalogEvent));
+  bottom.append(actions);
+
+  card.append(top, titleRow);
+  if (progressNode)
+    card.append(progressNode);
+  card.append(bottom);
+
+  if (catalogEvent.mapPosition) {
+    card.classList.add("is-locatable");
+    card.addEventListener("click", event => {
+      if (event.target.closest("button"))
+        return;
+      for (const el of elements.areaList.querySelectorAll(".event-card.is-focused"))
+        el.classList.remove("is-focused");
+      card.classList.add("is-focused");
+      focusMapEvent(area, catalogEvent);
+    });
+  }
+
+  return card;
 }
 
-function renderMapButton(catalogEvent) {
-  return catalogEvent.mapPosition
-    ? `<button class="ce-map-link" type="button"><img src="/assets/icons/60561.png" alt="" width="18" height="18"></button>`
-    : "";
-}
-
-function bindMapButton(row, area, catalogEvent, name, viewInstance, contentLanguageCode) {
-  const button = row.querySelector(".ce-map-link");
-  if (!button) return;
-  button.setAttribute("aria-label", t("openMap"));
-  button.title = t("openMap");
-  button.addEventListener("click", () => openEventMap(area, catalogEvent, name, viewInstance, contentLanguageCode));
-}
-
-function createStatusCell(status) {
-  const cell = document.createElement("div");
-  cell.className = "ce-status-cell";
-  const lastSeenMeta = () => {
-    if (!status.event)
-      return null;
-    const meta = document.createElement("span");
-    meta.className = "ce-status-meta";
-    meta.dataset.relativeTime = String(status.event.lastSpawnedAt);
-    meta.textContent = formatRelativeTime(status.event.lastSpawnedAt);
-    meta.title = formatAbsoluteTime(status.event.lastSpawnedAt);
-    return meta;
-  };
-
+function createStatusBadge(status) {
   if (status.kind === "ready") {
     const label = document.createElement("span");
     label.className = "ce-status ce-status--ready";
     label.textContent = t("statusReady");
-    cell.append(label);
-  } else if (status.kind === "cooldown") {
-    cell.append(createCooldownLabel(status.readyAt));
-    cell.append(createProgressBar(status.event.lastSpawnedAt, status.readyAt));
-  } else if (status.kind === "last-seen" && status.event) {
+    return label;
+  }
+  if (status.kind === "cooldown")
+    return createCooldownLabel(status.readyAt);
+  if (status.kind === "last-seen" && status.event) {
     const label = document.createElement("span");
-    label.className = "ce-status ce-status--unknown";
+    label.className = "ce-status ce-status--seen";
     label.dataset.relativeTime = String(status.event.lastSpawnedAt);
     label.textContent = formatRelativeTime(status.event.lastSpawnedAt);
-    cell.append(label);
-    const absolute = document.createElement("span");
-    absolute.className = "ce-status-meta";
-    absolute.textContent = formatAbsoluteTime(status.event.lastSpawnedAt);
-    cell.append(absolute);
-    return cell;
-  } else {
-    const label = document.createElement("span");
-    label.className = "ce-status ce-status--unknown";
-    label.textContent = t("statusNoRecord");
-    cell.append(label);
-    return cell;
+    return label;
   }
-
-  const meta = lastSeenMeta();
-  if (meta)
-    cell.append(meta);
-  return cell;
+  const label = document.createElement("span");
+  label.className = "ce-status ce-status--unknown";
+  label.textContent = t("statusNoRecord");
+  return label;
 }
 
-function createPredictionCell(refreshAt, startAt) {
-  const cell = document.createElement("div");
-  cell.className = "ce-status-cell";
-  cell.append(createCooldownLabel(refreshAt), createProgressBar(startAt, refreshAt));
+function createLastSeenMeta(status) {
+  if (!status.event)
+    return null;
   const meta = document.createElement("span");
-  meta.className = "ce-status-meta";
-  meta.textContent = t("futureRefreshAt", { time: formatTimeOfDay(refreshAt) });
-  cell.append(meta);
-  return cell;
+  meta.className = "event-card-time";
+  if (status.kind === "last-seen") {
+    meta.textContent = formatAbsoluteTime(status.event.lastSpawnedAt);
+  } else {
+    meta.dataset.relativeTime = String(status.event.lastSpawnedAt);
+    meta.textContent = formatRelativeTime(status.event.lastSpawnedAt);
+    meta.title = formatAbsoluteTime(status.event.lastSpawnedAt);
+  }
+  return meta;
 }
 
 function createCooldownLabel(readyAt) {
@@ -779,11 +921,7 @@ function createCopyButton(copyText, catalogEvent) {
   button.title = copyText;
   button.dataset.eventType = catalogEvent.eventType;
   button.dataset.eventId = String(catalogEvent.eventID);
-  button.innerHTML = `
-    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="9" y="9" width="11" height="11" rx="2"></rect>
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-    </svg>`;
+  button.textContent = t("copy");
   button.addEventListener("click", async () => {
     try {
       await copyTextToClipboard(button.title);
@@ -833,6 +971,15 @@ export function updateRelativeTimes() {
   }
   updateCopyButtonTexts();
   renderSummary();
+
+  const instance = state.selectedZoneServerID === null
+    ? null
+    : state.instances.get(state.selectedZoneServerID);
+  const area = state.catalog?.areas.find(item => item.code === state.selectedAreaCode);
+  if (instance && area && !state.articleID) {
+    const track = getSelectedAreaTrack(instance, area.code);
+    syncLiveMap(area, { ...instance, eventLastSeen: track.eventLastSeen }, getSelectedLanguage().code, handleMapMarkerSelect);
+  }
 }
 
 export function updateTrackConflictVisibility() {

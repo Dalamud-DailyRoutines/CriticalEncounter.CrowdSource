@@ -25,12 +25,16 @@ export const state = {
   articleID: null,
   selectedAreaCode: null,
   selectionFromURL: false,
+  focusedEventKey: null,
+  drawerCollapsed: false,
+  instancePopoverOpen: false,
   map: null,
   mapImageOverlay: null,
-  mapLayers: [],
+  mapAreaID: null,
+  mapLayers: new Map(),
   mapRequestToken: 0,
   copyToastTimer: 0,
-  theme: "light"
+  theme: "dark"
 };
 
 export const elements = {
@@ -39,29 +43,41 @@ export const elements = {
   activeCount: document.querySelector("#activeCount"),
   totalCount: document.querySelector("#totalCount"),
   areaList: document.querySelector("#areaList"),
+  areaSwitcherHost: document.querySelector("#areaSwitcherHost"),
   backToTrackerBtn: document.querySelector("#backToTrackerBtn"),
   connectionStatus: document.querySelector("#connectionStatus"),
   copyInstanceIdBtn: document.querySelector("#copyInstanceIdBtn"),
   copyShareLinkBtn: document.querySelector("#copyShareLinkBtn"),
   copyToast: document.querySelector("#copyToast"),
-  regionSelect: document.querySelector("#regionSelect"),
+  detailActions: document.querySelector("#detailActions"),
   detailHeading: document.querySelector("#detailHeading"),
+  drawerToggle: document.querySelector("#drawerToggle"),
+  emptyPickInstanceBtn: document.querySelector("#emptyPickInstanceBtn"),
   emptyState: document.querySelector("#emptyState"),
   emptyStateText: document.querySelector("#emptyStateText"),
+  inspectorDrawer: document.querySelector("#inspectorDrawer"),
   instanceConflict: document.querySelector("#instanceConflict"),
   instanceConflictWarning: document.querySelector("#instanceConflictWarning"),
   instanceList: document.querySelector("#instanceList"),
   instanceMeta: document.querySelector("#instanceMeta"),
+  instancePickerTrigger: document.querySelector("#instancePickerTrigger"),
+  instancePopover: document.querySelector("#instancePopover"),
   instanceSearch: document.querySelector("#instanceSearch"),
   instanceSearchClear: document.querySelector("#instanceSearchClear"),
+  instanceStatusBadge: document.querySelector("#instanceStatusBadge"),
   instanceTrackSelector: document.querySelector("#instanceTrackSelector"),
   mapCanvas: document.querySelector("#mapCanvas"),
-  mapDialog: document.querySelector("#mapDialog"),
-  mapDialogClose: document.querySelector("#mapDialogClose"),
-  mapDialogSubtitle: document.querySelector("#mapDialogSubtitle"),
-  mapDialogTitle: document.querySelector("#mapDialogTitle"),
+  mapLegendArea: document.querySelector("#mapLegendArea"),
+  mapLegendCounts: document.querySelector("#mapLegendCounts"),
+  mapResetView: document.querySelector("#mapResetView"),
+  mapStage: document.querySelector("#mapStage"),
   mapStatus: document.querySelector("#mapStatus"),
+  mapZoomIn: document.querySelector("#mapZoomIn"),
+  mapZoomOut: document.querySelector("#mapZoomOut"),
+  quickInstanceList: document.querySelector("#quickInstanceList"),
+  regionSelect: document.querySelector("#regionSelect"),
   sortControl: document.querySelector("#sortControl"),
+  tacticalBar: document.querySelector("#tacticalBar"),
   themeToggle: document.querySelector("#themeToggle"),
   uiLanguageSelect: document.querySelector("#uiLanguageSelect"),
   workspace: document.querySelector(".workspace")
@@ -83,17 +99,21 @@ export function getAreaStorageKey(serverGroup) {
   return `ce-crowdsource-area-${serverGroup}`;
 }
 
+export function getEventKey(area, catalogEvent) {
+  return `${area.territoryID}:${catalogEvent.eventType}:${catalogEvent.eventID}`;
+}
+
 export function initTheme() {
-  const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
   state.theme = theme;
-  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#0f1412" : "#f2f4f2";
+  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#081018" : "#eef2f6";
 }
 
 export function toggleTheme() {
   state.theme = state.theme === "dark" ? "light" : "dark";
   localStorage.setItem("ce-crowdsource-theme", state.theme);
   document.documentElement.dataset.theme = state.theme;
-  document.querySelector('meta[name="theme-color"]').content = state.theme === "dark" ? "#0f1412" : "#f2f4f2";
+  document.querySelector('meta[name="theme-color"]').content = state.theme === "dark" ? "#081018" : "#eef2f6";
 }
 
 export function restorePreferences() {

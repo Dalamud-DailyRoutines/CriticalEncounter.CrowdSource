@@ -30,10 +30,11 @@ import {
   renderSummary,
   renderDetails,
   renderArticle,
+  setInstancePopoverOpen,
   updateRelativeTimes,
   updateTrackConflictVisibility
 } from "./render.js";
-import { initMapDialog } from "./map.js";
+import { initLiveMap, fitMapToViewport } from "./map.js";
 import { copyTextToClipboard, showToast } from "./rules.js";
 
 async function initialize() {
@@ -105,9 +106,22 @@ async function initialize() {
 function syncView() {
   const match = location.pathname.match(/^\/articles\/(\d+)\/?$/);
   const articleID = match ? match[1] : null;
-  elements.workspace.hidden = articleID !== null;
-  elements.articleView.hidden = articleID === null;
-  elements.connectionStatus.hidden = articleID !== null;
+  const isArticle = articleID !== null;
+  document.body.classList.toggle("is-article", isArticle);
+  elements.workspace.hidden = isArticle;
+  elements.articleView.hidden = !isArticle;
+  elements.tacticalBar.hidden = isArticle;
+  elements.connectionStatus.hidden = isArticle;
+  elements.drawerToggle.hidden = isArticle;
+  for (const link of document.querySelectorAll(".nav-link")) {
+    const active = isArticle && link.getAttribute("href") === `/articles/${articleID}`;
+    if (active)
+      link.setAttribute("aria-current", "page");
+    else
+      link.removeAttribute("aria-current");
+  }
+  if (isArticle)
+    setInstancePopoverOpen(false);
   return articleID;
 }
 
@@ -121,6 +135,7 @@ function navigateTo(path) {
   } else {
     render();
     connect();
+    window.setTimeout(() => fitMapToViewport(false), 60);
   }
 }
 
@@ -134,7 +149,7 @@ function tick() {
 
 function bindEvents() {
   bindUILanguageSelect(elements.uiLanguageSelect);
-  initMapDialog();
+  initLiveMap();
 
   for (const link of document.querySelectorAll(".brand, .nav-link"))
     link.addEventListener("click", event => {
@@ -146,12 +161,39 @@ function bindEvents() {
 
   elements.backToTrackerBtn.addEventListener("click", () => navigateTo("/"));
 
+  elements.drawerToggle.addEventListener("click", () => {
+    state.drawerCollapsed = !state.drawerCollapsed;
+    document.body.classList.toggle("drawer-collapsed", state.drawerCollapsed);
+    elements.drawerToggle.setAttribute("aria-expanded", String(!state.drawerCollapsed));
+    window.setTimeout(() => fitMapToViewport(true), 220);
+  });
+
+  elements.instancePickerTrigger.addEventListener("click", () => {
+    setInstancePopoverOpen(!state.instancePopoverOpen);
+  });
+
+  elements.emptyPickInstanceBtn.addEventListener("click", () => {
+    setInstancePopoverOpen(true);
+  });
+
+  document.addEventListener("click", event => {
+    if (!state.instancePopoverOpen)
+      return;
+    const target = event.target;
+    if (target instanceof Node
+      && !elements.instancePopover.contains(target)
+      && !elements.instancePickerTrigger.contains(target)
+      && !elements.emptyPickInstanceBtn.contains(target))
+      setInstancePopoverOpen(false);
+  });
+
   elements.regionSelect.addEventListener("change", () => {
     state.selectedRegionID = Number(elements.regionSelect.value);
     state.selectedZoneServerID = null;
     state.selectedTrackIDs.clear();
     state.instances.clear();
     state.hasSnapshot = false;
+    state.focusedEventKey = null;
     localStorage.setItem("ce-crowdsource-region", String(state.selectedRegionID));
     updateURL();
     render();
@@ -197,6 +239,11 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && state.instancePopoverOpen) {
+      event.preventDefault();
+      setInstancePopoverOpen(false);
+      return;
+    }
     if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey)
       return;
     const target = event.target;
@@ -206,7 +253,7 @@ function bindEvents() {
     if (state.articleID)
       return;
     event.preventDefault();
-    elements.instanceSearch.focus();
+    setInstancePopoverOpen(true);
   });
 
   window.addEventListener("popstate", () => {
@@ -218,6 +265,7 @@ function bindEvents() {
     } else {
       render();
       connect();
+      window.setTimeout(() => fitMapToViewport(false), 60);
     }
   });
 
