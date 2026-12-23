@@ -14,6 +14,8 @@ const MAP_COORDINATE_SCALE = 41;
 const RING_CIRCUMFERENCE = 94.2478;
 
 let resizeTimer = 0;
+let loadingAreaID = null;
+let loadingPromise = null;
 
 function createLeafletMap() {
   const L = YZWF.eorzeaMap.L;
@@ -28,6 +30,10 @@ function createLeafletMap() {
     zoomSnap: 0.25,
     zoomDelta: 0.5,
     zoomControl: false
+  });
+  map.fitBounds([[0, 0], [MAP_SIZE, MAP_SIZE]], {
+    ...getViewportPadding(),
+    animate: false
   });
   return map;
 }
@@ -97,12 +103,18 @@ async function ensureAreaMapLoaded(area) {
   const map = state.map ?? createLeafletMap();
   state.map = map;
 
-  if (state.mapAreaID === area.mapID && state.mapImageOverlay) {
+  if (state.mapAreaID === area.mapID && state.mapImageOverlay && loadingAreaID === null) {
+    clearMapStatus();
     map.invalidateSize({ pan: false });
     return map;
   }
 
+  if (loadingAreaID === area.mapID && loadingPromise) {
+    return loadingPromise;
+  }
+
   const requestToken = ++state.mapRequestToken;
+  loadingAreaID = area.mapID;
   setMapStatus(t("mapLoading"));
 
   const overlay = L.imageOverlay(
@@ -118,26 +130,37 @@ async function ensureAreaMapLoaded(area) {
 
   state.mapImageOverlay?.remove();
   state.mapImageOverlay = overlay;
-  state.mapAreaID = area.mapID;
   overlay.addTo(map).bringToBack();
 
-  try {
-    await loaded;
-  } catch (error) {
-    if (requestToken === state.mapRequestToken) {
-      state.mapAreaID = null;
-      elements.mapStatus.textContent = t("mapLoadError");
-      elements.mapCanvas.removeAttribute("aria-busy");
+  const img = overlay.getElement();
+  const ready = img && img.complete && img.naturalWidth > 0 ? Promise.resolve() : loaded;
+
+  loadingPromise = (async () => {
+    try {
+      await ready;
+    } catch (error) {
+      if (requestToken === state.mapRequestToken) {
+        state.mapAreaID = null;
+        loadingAreaID = null;
+        loadingPromise = null;
+        elements.mapStatus.textContent = t("mapLoadError");
+        elements.mapCanvas.removeAttribute("aria-busy");
+      }
+      throw error;
     }
-    throw error;
-  }
 
-  if (requestToken !== state.mapRequestToken)
-    return null;
+    if (requestToken !== state.mapRequestToken)
+      return null;
 
-  clearMapStatus();
-  fitMapToViewport(false);
-  return map;
+    state.mapAreaID = area.mapID;
+    loadingAreaID = null;
+    loadingPromise = null;
+    clearMapStatus();
+    fitMapToViewport(false);
+    return map;
+  })();
+
+  return loadingPromise;
 }
 
 function resolveLinkedPrediction(area, catalogEvent, viewInstance, profile) {
